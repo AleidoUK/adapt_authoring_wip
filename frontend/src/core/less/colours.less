@@ -4,11 +4,23 @@
 // Colors
 /////////*/
 
-@aleido-green: #61C6A2;
-@aleido-dark-green: #06262D;
-@aleido-logo-text-green: #00B189;
-@aleido-light-green: #CFF4D8;
-@aleido-extra-light-green: #E7FAEB;
+@walkgrove-navy: #1C3F66; //Primary · surfaces, main buttons
+@walkgrove-paper: #F6F5F1; //Main background
+@walkgrove-lime: #C8F169; //Secondary · highlights, closing CTA
+@walkgrove-ink: #0E1F33; //Text, hover and footer
+
+@aleido-green: #00B189; //Icons, lines, graphics
+@aleido-mint: #D6F3DA; //Tint panels, icon discs
+@aleido-dark-green: #006B61; //Small green text, links
+@walkgrove-sage: #DCE3DD; //Borders, cards, tints
+@walkgrove-stone: #5E6B68; //Secondary text
+@walkgrove-waymark-coral: #F2644A; //sparingly!
+
+@aleido-green: @walkgrove-navy;
+//@aleido-dark-green: #06262D;
+@aleido-logo-text-green: @aleido-green;
+@aleido-light-green: @aleido-mint;
+@aleido-extra-light-green: @walkgrove-paper;
 
 /*////
 // ACCCENT COLOURS
@@ -69,7 +81,7 @@
 /////////*/
 @adapt-primary-color: @aleido-logo-text-green;
 @adapt-secondary-color: @aleido-green;
-@adapt-tertiary-color: @aleido-grey-4; 
+@adapt-tertiary-color: rgba(@walkgrove-sage, 0.5); 
 @adapt-quaternary-color: @aleido-blue-1; 
 @adapt-white:#fff;
 ////////////
@@ -79,6 +91,7 @@
 //
 // Changes you make here will pull through the whole of the Authoring Tool.
 /////////*/
+@font-color: @walkgrove-ink;
 @primary-color: @adapt-primary-color;
 @secondary-color: @adapt-secondary-color;
 @tertiary-color: @adapt-tertiary-color;
@@ -89,7 +102,7 @@
 
 
 @ui-content-header-color:#e0e8f7;
-@ui-content-color: @aleido-fade-green;
+@ui-content-color: @walkgrove-paper;
 
 @alert-color: @aleido-pink-1; //#ff5567;
 @warning-color: @aleido-pink-1; //#ffa08d;
@@ -102,7 +115,7 @@
 // Layout colors
 /////////*/
 
-@navigation-text-color: @white;
+@navigation-text-color: @walkgrove-lime;
 @navigation-hover-text-color: darken(@navigation-text-color, 2%);
 
 @sidebar-title-text-color: @aleido-dark-green;
@@ -110,11 +123,12 @@
 @sidebar-text-color: @primary-color;
 @sidebar-item-hover-color: lighten(@tertiary-color, 10%);
 @sidebar-item-hover-text-color: @aleido-dark-green;
-@sidebar-input-text-color: @white;
+@sidebar-input-text-color: @walkgrove-navy;
 @sidebar-input-placeholder-color: @aleido-grey-1;
 @sidebar-input-color: @aleido-dark-green;
 @sidebar-input-border-color: lighten(@sidebar-input-color, 10%);
 @sidebar-input-button-color: @sidebar-input-text-color;
+@sidebar-input-button-hover-color: @sidebar-item-hover-text-color;
 
 @location-title:#000;
 @location-background-color:@white;
@@ -137,18 +151,18 @@
 @button-transparent:transparent;
 
 // Primary button
-@button-primary-color:@primary-color;
+@button-primary-color: @primary-color;
 @button-primary-hover-color:darken(@primary-color, 5%);
 
-@button-primary-text-color:@white;
-@button-primary-hover-text-color:@white;
+@button-primary-text-color:@walkgrove-lime;
+@button-primary-hover-text-color: @white;
 
 // Secondary button
-@button-secondary-color:@secondary-color;
-@button-secondary-hover-color:darken(@secondary-color, 3%);
+@button-secondary-color: @walkgrove-navy;
+@button-secondary-hover-color: @walkgrove-ink;
 
-@button-secondary-text-color:@white;
-@button-secondary-hover-text-color:@white;
+@button-secondary-text-color: @walkgrove-lime;
+@button-secondary-hover-text-color: @walkgrove-paper;
 
 // tertiary button
 @button-tertiary-color:@tertiary-btn-color;
