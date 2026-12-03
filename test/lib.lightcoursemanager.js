@@ -263,7 +263,7 @@ it('should start the first version-history row on the first successful draft sav
       versionHistory[0].version.should.equal('-'); // never published yet
       versionHistory[0].author.should.equal(EDITOR_EMAIL);
       versionHistory[0].screens.should.equal(1);
-      versionHistory[0].words.should.equal(9); // matches the wordcount endpoint's total below
+      versionHistory[0].words.should.equal(9); // course title and component words; glossary is not enabled
       versionHistory[0].notes.should.equal('');
       versionHistory[0].duration.should.equal('');
       done();

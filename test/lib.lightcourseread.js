@@ -261,7 +261,7 @@ describe('Light course reading content', function() {
       assert(xml.includes('Item note'));
       assert(xml.includes('Component note'));
       assert(xml.includes('Connect to: Item 1: Item heading'));
-      assert.strictEqual((xml.match(/<w:tbl>/g) || []).length, 3);
+      assert.strictEqual((xml.match(/<w:tbl>/g) || []).length, 4);
       assert(xml.includes('<w:i/>'));
     } finally { filestorage.getStorage = originalStorage; }
   });
@@ -388,14 +388,14 @@ describe('Light course reading content', function() {
     assert(!db.queries.includes('lightcourseasset'));
   });
 
-  it('creates a separate content-only Word document, with bold hierarchy and no import mappings or comments', async function() {
+  it('creates a separate content-only Word document without import mappings or comments', async function() {
     var data = fixture(), buffer = await read(data, {}, null, true);
     var xml = await part(buffer, 'word/document.xml'), styles = await part(buffer, 'word/styles.xml');
     assert(/w:pStyle w:val="Heading2"/.test(xml));
     assert(/w:pStyle w:val="Heading3"/.test(xml));
     assert(xml.includes('Component heading'));
-    assert(xml.includes('<w:b/>'));
-    assert(styles.includes('<w:sz w:val="36"/>'));
+    assert(!xml.split('WORD COUNT BREAKDOWN BY TOPIC')[0].includes('<w:b/>'));
+    assert(styles.includes('<w:sz w:val="40"/>'));
     ['bookmarkStart', 'commentReference', 'uniqueId', 'graphicsNotes', 'developerNotes', 'Word count', 'Draft (unpublished)']
       .forEach(function(value) { assert(!xml.includes(value), value); });
     assert(!(await part(buffer, 'docProps/custom.xml')).includes('LightCourse'));
@@ -505,6 +505,11 @@ describe('Authorized Read endpoints', function() {
     assert(state.headers['Content-Disposition'].includes('_read.docx'));
     assert.strictEqual(state.exports.length, 1);
     assert.strictEqual(state.exports[0].renderedText, response.body.toString('base64'));
+    var xml = await part(response.body, 'word/document.xml');
+    var tables = xml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g);
+    var rows = tables[tables.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+    assert(rows[1].includes('>Course and menu<'));
+    assert(rows[1].includes('>9<'));
   });
 
   it('rejects invalid formats, image settings and changed revisions explicitly', async function() {

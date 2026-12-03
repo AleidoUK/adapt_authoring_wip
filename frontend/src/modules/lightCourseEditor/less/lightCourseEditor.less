@@ -78,7 +78,7 @@
 .light-course-conversion, .light-course-conversion-defaults {
   .light-course-conversion-error { color: #b00020; }
 }
-.light-course-editor-editable-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.light-course-editor-editable-fields { border: 0; padding: 1rem; margin: 0; min-width: 0; }
 .light-course-editor-locked .light-course-editor-edit-current-entry { display: none; }
 
 .light-course-read {
@@ -89,17 +89,19 @@
   .light-course-read-help { margin: 12px 0 24px; }
   .light-course-read-status, .light-course-read-notice { color: #b00020; }
   .light-course-read-output {
+    font-family: 'Anuphan', 'Segoe UI', Arial, sans-serif;
     line-height: 1.6;
     overflow-wrap: break-word;
     padding: 1rem;
-    background-color: white;
-    h1, h2, h3, h4, h5, h6 { font-weight: bold; line-height: 1.3; margin: 24px 0 12px; }
-    h1 { font-size: 32px; }
-    h2 { font-size: 24px; }
-    h3 { font-size: 20px; }
-    h4 { font-size: 18px; }
-    h5 { font-size: 16px; }
-    h6 { font-size: 14px; }
+    background-color: @walkgrove-paper;
+    color: @walkgrove-ink;
+    h1, h2, h3, h4, h5, h6 { font-family: 'Anuphan SemiBold', 'Segoe UI', Arial, sans-serif; font-weight: normal; line-height: 1.3; margin: 24px 0 12px; }
+    h1 { font-size: 32px; color: @walkgrove-navy; }
+    h2 { font-size: 24px; color: @walkgrove-ink; }
+    h3 { font-size: 20px; color: @aleido-dark-green; text-transform: uppercase; }
+    h4 { font-size: 18px; color: @walkgrove-stone; }
+    h5 { font-size: 16px; color: @walkgrove-ink; }
+    h6 { font-size: 14px; color: @walkgrove-stone; }
     p { white-space: pre-wrap; margin: 12px 0; }
     .light-course-read-component-type { font-size: 12px; font-weight: bold; color: #999; line-height: 1.3; margin: 24px 0 0; }
     .light-course-read-component-type + h3, .light-course-read-component-type + h5 { margin-top: 4px; }
@@ -120,6 +122,19 @@
     .light-course-read-idea-details { border: 1px solid #999; padding: 8px; font-style: italic; }
     .light-course-read-idea-details p { margin: 0 0 8px; }
     .light-course-read-idea-details p:last-child { margin-bottom: 0; }
+    .light-course-read-footer {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 12px;
+      margin-top: 32px;
+      padding-top: 12px;
+      border-top: 2px solid @walkgrove-navy;
+      color: @walkgrove-ink;
+      font-size: 11px;
+      > div { display: flex; flex-direction: column; gap: 4px; }
+      > div:last-child { text-align: right; }
+      .light-course-read-footer-logo { display: block; width: 120px; height: auto; margin-bottom: 6px; }
+    }
   }
 }
 
@@ -778,9 +793,9 @@
       font-weight: bold;
     }
 
-    .secondary-hollow i {
-      color: #61C6A2;
-    }
+    // .secondary-hollow i {
+    //   color: @walkgrove-navy;
+    // }
   }
 
   .light-course-tree-node-row {

@@ -179,7 +179,8 @@ server.get('/document-export/:tenant/:id', function(req, res) {
 function exportLightCourse(req, res, read) {
   var tenantId = req.params.tenant;
   var id = req.params.id;
-  var format = req.query.format === 'docx' ? 'docx' : read ? 'json' : 'markdown';
+  var format = req.query.format === 'docx' ? 'docx' :
+    req.query.format === 'audioscript' ? 'audioscript' : read ? 'json' : 'markdown';
   var currentUser = usermanager.getCurrentUser();
 
   if (!currentUser || !currentUser.tenant || currentUser.tenant._id.toString() !== tenantId) {
@@ -220,8 +221,18 @@ function exportLightCourse(req, res, read) {
           }
 
           var data = buildGeneratorData(source);
-          var generate = read ? format === 'docx' ? documentGenerator.generateReadDocx : documentGenerator.generateRead :
-            format === 'docx' ? documentGenerator.generateDocx : documentGenerator.generateMarkdown;
+          if (format === 'audioscript') {
+            var selectedExtensions = data.pluginSelections && data.pluginSelections.extensions || [];
+            if (!selectedExtensions.includes('audio')) {
+              return res.status(400).json({
+                success: false,
+                message: 'The audio extension is not enabled for this course.'
+              });
+            }
+          }
+          var generate = format === 'audioscript' ? documentGenerator.generateAudioScriptDocx :
+            read ? format === 'docx' ? documentGenerator.generateReadDocx : documentGenerator.generateRead :
+              format === 'docx' ? documentGenerator.generateDocx : documentGenerator.generateMarkdown;
 
           generate(data, db, function (err, output) {
             if (err) {
@@ -237,12 +248,13 @@ function exportLightCourse(req, res, read) {
                 return handleError(res, 500, persistError);
               }
 
-              if (format === 'docx') {
+              if (format === 'docx' || format === 'audioscript') {
                 var tags = (data.tags || []).map(function(tag) {
                   return tag && typeof tag.title === 'string' ? tag.title.trim() : '';
                 }).filter(Boolean);
                 var filename = tags.concat(data.title || 'light-course').join('_').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '-').trim() +
-                  '_v' + (data.versionNumber || 'draft').replace(/[^a-zA-Z0-9.-]/g, '-') + (read ? '_read' : '') + '.docx';
+                  '_v' + (data.versionNumber || 'draft').replace(/[^a-zA-Z0-9.-]/g, '-') +
+                  (format === 'audioscript' ? '_audio-script' : read ? '_read' : '') + '.docx';
                 return sendWord(res, output, filename);
               }
               res.setHeader('Content-Type', 'text/markdown');
@@ -265,7 +277,7 @@ function exportLightCourse(req, res, read) {
  * introducing a separate file-storage mechanism for what are typically small text documents.
  */
 function persistExport(db, data, format, output, currentUser, callback) {
-  var renderedText = format === 'docx' ? output.toString('base64') : output;
+  var renderedText = format === 'docx' || format === 'audioscript' ? output.toString('base64') : output;
   // Routed through app.contentmanager.create() (not db.create() directly) so the generic
   // wildcard audit-log hook fires for this too - every export is now part of the light course's
   // change history, not just draft saves/version publishes.

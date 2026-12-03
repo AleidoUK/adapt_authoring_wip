@@ -106,10 +106,13 @@ define(function(require) {
       var printDocument = frame.contentDocument;
       printDocument.open();
       printDocument.write('<!doctype html><html><head><meta charset="utf-8"><title></title><style>' +
-        'body{font:12pt/1.5 Arial,sans-serif;color:#000;margin:0;padding:24px;overflow-wrap:break-word}' +
-        'h1,h2,h3,h4,h5,h6{font-weight:bold;line-height:1.3;break-after:avoid}' +
-        'h1{font-size:24pt}h2{font-size:18pt}h3{font-size:14pt}h4{font-size:12pt}h5{font-size:11pt}h6{font-size:10pt}' +
+        'body{font:12pt/1.5 Anuphan,Arial,sans-serif;color:#0E1F33;margin:0;padding:24px;overflow-wrap:break-word}' +
+        'h1,h2,h3,h4,h5,h6{font-family:\"Anuphan SemiBold\",Anuphan,Arial,sans-serif;font-weight:normal;line-height:1.3;break-after:avoid}' +
+        'h1{font-size:24pt;color:#1C3F66}h2{font-size:18pt;color:#0E1F33}h3{font-size:14pt;color:#006B61;text-transform:uppercase}h4{font-size:12pt;color:#5E6B68}h5{font-size:11pt;color:#0E1F33}h6{font-size:10pt;color:#5E6B68}' +
         'p{white-space:pre-wrap}img{max-width:50%;height:auto;break-inside:avoid}' +
+        '.light-course-read-footer{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:32pt;padding-top:12pt;border-top:2px solid #1C3F66;font-size:8pt;color:#0E1F33}' +
+        '.light-course-read-footer>div{display:flex;flex-direction:column;gap:3pt}.light-course-read-footer>div:last-child{text-align:right}' +
+        '.light-course-read-footer-logo{display:block;width:120pt;height:auto;margin-bottom:6pt}' +
         '.light-course-read-image-group{display:flex;align-items:flex-start;gap:12px;margin:12px 0;break-inside:avoid}' +
         '.light-course-read-image-group img{max-width:calc(50% - 6px)}' +
         '.light-course-read-idea{display:flex;align-items:flex-start;margin:12px 0;break-inside:avoid}' +

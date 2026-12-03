@@ -35,3 +35,18 @@
     {{#ifValueEquals type "image"}}<p><img src="{{src}}" alt="{{alt}}" width="{{width}}" height="{{height}}"></p>{{/ifValueEquals}}
   {{/if}}
 {{/each}}
+{{#if footerData}}
+<footer class="light-course-read-footer">
+  <div>
+    <strong><img class="light-course-read-footer-logo" src="/assets/walkgrove-logo-primary.svg" alt="Walkgrove">Walkgrove Template</strong>
+    <span>Publishing date: {{footerData.publishingDate}}</span>
+  </div>
+  <div>
+    <span>Document ID: {{footerData.documentId}}</span>
+    <span>Security class: {{footerData.securityClass}}</span>
+  </div>
+  <div>
+    <span>Document Version: {{footerData.documentVersion}}</span>
+  </div>
+</footer>
+{{/if}}

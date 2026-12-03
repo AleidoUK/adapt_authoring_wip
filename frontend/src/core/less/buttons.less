@@ -85,15 +85,18 @@ button {
     color: @button-primary-color;
     border-color:@button-primary-color;
     i {
-        color:@button-primary-text-color;
+        color: @button-primary-color;
         &:hover, &:focus {
             color:@button-primary-hover-text-color;
         }
     }
     &:hover, &:focus {
-        color: @button-primary-text-color;
+        color: @button-primary-hover-text-color;
         background-color: @button-primary-color;
         border-color:@button-primary-color;
+        i {
+            color:@button-primary-hover-text-color;
+        }
     }        
 }
 
@@ -111,6 +114,9 @@ button {
         background-color:@button-secondary-hover-color;
         color:@button-secondary-hover-text-color;
         border-color:@button-secondary-hover-color;
+        i {
+            color:@button-secondary-hover-text-color;
+        }
     }
 }
 
@@ -119,15 +125,18 @@ button {
     color: @button-secondary-color;
     border-color:@button-secondary-color;
     i {
-        color:@button-secondary-text-color;
+        color:@button-secondary-color;
         &:hover, &:focus {
             color:@button-secondary-hover-text-color;
         }
     }
     &:hover, &:focus {
-        color: @button-secondary-text-color;
+        color: @button-secondary-hover-text-color;
         background-color: @button-secondary-color;
         border-color:@button-secondary-color;
+        i {
+            color:@button-secondary-hover-text-color;
+        }
     }        
 }
 

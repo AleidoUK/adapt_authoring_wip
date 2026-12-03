@@ -76,8 +76,9 @@ function harness(options) {
     '../../../lib/logger': {},
     '../../../lib/rest': {},
     '../../../': function() { return app; },
-    '../../../lib/lightcoursewordcount': { computeWordCount: function(snapshot, database, callback) {
-      callback(null, { screens: 0, total: 5 });
+    '../../../lib/lightcourse/documentGenerator': { countSummary: function(snapshot, database, callback) {
+      if (options.failCount) return callback(new Error('Counting failed'));
+      require('../lib/lightcourse/documentGenerator').countSummary(snapshot, database, callback);
     } }
   };
   var module = { exports: {} };
@@ -126,11 +127,34 @@ describe('imported light course versions (isolated)', function() {
       assert.strictEqual(state.draft.title, 'Imported');
       assert.strictEqual(state.draft.currentVersionNumber, test[1]);
       assert.strictEqual(state.draft.headerData.versionHistory.length, 2);
-      assert.strictEqual(state.draft.headerData.versionHistory[1].words, 5);
+      assert.strictEqual(state.draft.headerData.versionHistory[1].words, 3);
       assert.strictEqual(JSON.stringify(state.versions[0]), previous);
       assert.strictEqual(JSON.stringify(state.draft.headerData.versionHistory[0]), previousRow);
       assert.deepStrictEqual(state.events, ['create:lightcourseversion', 'update:lightcourse']);
     });
+  });
+
+  it('does not create a version when the breakdown count fails', async function() {
+    var state = harness({ failCount: true });
+    var original = JSON.stringify(state.draft);
+    var result = await state.import('minor');
+    assert.match(result.error.message, /Counting failed/);
+    assert.strictEqual(JSON.stringify(state.draft), original);
+    assert.deepStrictEqual(state.events, []);
+  });
+
+  it('counts the imported snapshot using its selected extensions', async function() {
+    var state = harness();
+    var result = await state.import('minor', {
+      title: 'Imported', body: 'Imported body',
+      contentTree: { children: [{ _id: 'p', type: 'page', title: 'Topic title', children: [] }] },
+      pluginSelections: { extensions: ['resources'] },
+      resourceItems: [{ _id: 'r', title: 'Useful resource', description: 'Read this' }],
+      glossaryItems: [{ _id: 'g', term: 'Inactive term', description: 'Not counted' }], helpContent: {}
+    });
+    assert.ifError(result.error);
+    assert.strictEqual(state.draft.headerData.versionHistory[0].words, 3);
+    assert.strictEqual(state.draft.headerData.versionHistory[1].words, 9);
   });
 
   it('uses 0.1 for the first minor version and 1.0 for the first major version', async function() {

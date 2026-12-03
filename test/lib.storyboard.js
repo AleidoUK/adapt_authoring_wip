@@ -4,6 +4,7 @@ var path = require('path');
 var vm = require('vm');
 var createRequire = require('module').createRequire;
 var unzipper = require('unzipper');
+var Handlebars = require('handlebars');
 var Backbone = require('../frontend/src/libraries/backbone');
 var filestorage = require('../lib/filestorage');
 var storyboard = require('../lib/storyboard');
@@ -105,7 +106,91 @@ function preview(h, options, word) {
   });
 }
 
+function renderPreview(content) {
+  var handlebars = Handlebars.create();
+  handlebars.registerHelper('ifValueEquals', function(left, right, options) {
+    return left === right ? options.fn(this) : options.inverse(this);
+  });
+  handlebars.registerHelper('t', function() { return ''; });
+  var templateContext = { Handlebars: handlebars };
+  templateContext.define = function(dependencies, factory) { factory.call(templateContext, handlebars); };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'frontend/src/templates/templates.js'), 'utf8'), templateContext);
+  return handlebars.templates.lightCourseReadContent(content);
+}
+
 describe('full-course content preview', function() {
+  it('adds the same page breakdown to the storyboard and preview Word documents', async function() {
+    var h = fixture();
+    h.records.contentobject[1].title = 'Internal page title';
+    h.records.contentobject[1].displayTitle = 'Published page title';
+    h.records.config[0]._enabledExtensions.resources = { targetAttribute: '_resources' };
+    h.records.config[0]._enabledExtensions.glossary = { targetAttribute: '_glossary' };
+    h.course._extensions._resources = { _resourcesItems: [
+      { title: 'Resource title', description: '<p>Resource description</p>', filename: 'ignored.pdf', _link: 'https://example.com' },
+      { title: 'Disabled resource', description: 'Excluded words', _isEnabled: false }
+    ] };
+    h.course._extensions._glossary = { _glossaryItems: [
+      { term: 'Torque', description: '<p>Turning force</p>' },
+      { term: 'Disabled term', description: 'Excluded words', _isEnabled: false }
+    ] };
+    h.records.component = [
+      { _id: 'left', _parentId: 'block', _sortOrder: 1, _component: 'text', _layout: 'left',
+        title: 'Alpha', body: 'one two' },
+      { _id: 'right', _parentId: 'block', _sortOrder: 2, _component: 'text', _layout: 'right',
+        title: 'Beta', body: 'three' }
+    ];
+    for (var buffer of [await generate(h), await preview(h, {}, true)]) {
+      var zip = await unzipper.Open.buffer(buffer);
+      var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+      var heading = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g).find(function(value) {
+        return value.includes('WORD COUNT BREAKDOWN BY TOPIC');
+      });
+      assert(heading.includes('w:val="Heading2"'));
+      assert(heading.includes('<w:pageBreakBefore'));
+      var tables = xml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g);
+      var rows = tables[tables.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+      function values(row) {
+        return (row.match(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g) || []).map(function(cell) {
+          return (cell.match(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/) || [null, ''])[1];
+        });
+      }
+      assert.deepStrictEqual(rows.map(values), [
+        ['Title', 'Screens', 'Wordcount', 'Duration', 'Comments'],
+        ['Course and menu', '', '18', '', ''],
+        ['Nested page', '0', '0', '0 mins', ''],
+        ['Published page title', '1', '5', '1 min', ''],
+        ['Last page', '0', '0', '0 mins', ''],
+        ['Resources', '', '4', '', ''],
+        ['Glossary', '', '3', '', ''],
+        ['TOTAL', '1', '30', '1 min', '']
+      ]);
+      assert.strictEqual((rows[7].match(/w:fill="E5E5E5"/g) || []).length, 5);
+      assert.strictEqual((rows[7].match(/<w:b\/>/g) || []).length, 5);
+      if (xml.includes('Total word count:')) assert(xml.includes('>Total word count: 30<'));
+    }
+    h.course._extensions._resources._isEnabled = false;
+    delete h.records.config[0]._enabledExtensions.glossary;
+    for (var disabled of [await generate(h), await preview(h, {}, true)]) {
+      var disabledZip = await unzipper.Open.buffer(disabled);
+      var disabledXml = (await disabledZip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+      var disabledTables = disabledXml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g);
+      var disabledRows = disabledTables[disabledTables.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+      assert.deepStrictEqual(disabledRows.slice(-3).map(values), [
+        ['Resources', '', '0', '', ''], ['Glossary', '', '0', '', ''], ['TOTAL', '1', '23', '1 min', '']
+      ]);
+    }
+    h.course.displayTitle = h.course.title;
+    h.records.contentobject[1].displayTitle = h.records.contentobject[1].title;
+    for (var duplicated of [await generate(h), await preview(h, {}, true)]) {
+      var duplicateZip = await unzipper.Open.buffer(duplicated);
+      var duplicateXml = (await duplicateZip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+      var duplicateTables = duplicateXml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g);
+      var duplicateRows = duplicateTables[duplicateTables.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+      assert.deepStrictEqual(values(duplicateRows[1]), ['Course and menu', '', '13', '', '']);
+      assert.deepStrictEqual(values(duplicateRows[duplicateRows.length - 1]), ['TOTAL', '1', '18', '1 min', '']);
+    }
+  });
+
   it('includes course content without article/block titles or component extensions and without mutating saved content', async function() {
     var h = fixture();
     h.records.component[1].properties._items.push({ title: 'Second item title', body: 'Second item body' });
@@ -127,10 +212,14 @@ describe('full-course content preview', function() {
     assert(headings.findIndex(function(entry) { return entry.text === 'Nested page'; }) <
       headings.findIndex(function(entry) { return entry.text === 'First page'; }));
     [
-      ['First page', 1], ['Left component', 4], ['Item title', 5], ['Last page', 1]
+      ['First page', 1], ['Left component', 2], ['Item title', 3], ['Last page', 1]
     ].forEach(function(expected) {
       assert(headings.some(function(entry) { return entry.text === expected[0] && entry.level === expected[1]; }), expected[0]);
     });
+    var html = renderPreview(content);
+    assert(html.includes('<h2>First page</h2>'));
+    assert(html.includes('<h3>Left component</h3>'));
+    assert(html.includes('<h4>Item title</h4>'));
     ['Article title', 'Block title', '{{_globals._extensions._tutor.hideFeedback}}'].forEach(function(value) {
       assert(!JSON.stringify(content).includes(value), value);
     });
@@ -153,6 +242,14 @@ describe('full-course content preview', function() {
       .forEach(function(value) { assert(!values.includes(value), value); });
     var docx = await preview(h, {}, true), zip = await unzipper.Open.buffer(docx);
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+    var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
+    [['First page', 'Heading2'], ['Left component', 'Heading3'], ['Item title', 'Heading4']]
+      .forEach(function(expected) {
+        assert(paragraphs.some(function(paragraph) {
+          return paragraph.includes('>' + expected[0] + '<') &&
+            paragraph.includes('<w:pStyle w:val="' + expected[1] + '"/>');
+        }), expected[0]);
+      });
     ['Article title', 'Block title', '{{_globals._extensions._tutor.hideFeedback}}'].forEach(function(value) {
       assert(!xml.includes(value), value);
     });
@@ -300,6 +397,9 @@ describe('full-course content preview', function() {
       .forEach(function(value) { assert(serialized.includes(value), value); });
     assert(!serialized.includes('Useful resources'));
     var headings = content.entries.filter(function(entry) { return entry.type === 'heading'; });
+    assert.deepStrictEqual(headings.find(function(entry) { return entry.text === 'Torque'; }),
+      { type: 'heading', text: 'Torque', level: 2 });
+    assert(renderPreview(content).includes('<h3>Torque</h3>'));
     assert(headings.findIndex(function(entry) { return entry.text === 'Resources'; }) <
       headings.findIndex(function(entry) { return entry.text === 'Resource title'; }));
     ['Glossary', 'Resources'].forEach(function(title) {
@@ -314,6 +414,10 @@ describe('full-course content preview', function() {
     assert.strictEqual(content.entries[secondResourceIndex - 1].type, 'separator');
     var zip = await unzipper.Open.buffer(await preview(h, {}, true));
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+    var glossaryHeading = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g).find(function(paragraph) {
+      return paragraph.includes('>Torque<');
+    });
+    assert(glossaryHeading.includes('<w:pStyle w:val="Heading3"/>'));
     assert(xml.includes('Unique ID: resource-01'));
     assert(!serialized.includes('Help popup'));
     assert(!serialized.includes('Hidden help'));
@@ -495,7 +599,7 @@ describe('full-course storyboard generation', function() {
     assert(!JSON.stringify(result.blocks).includes('Help text'));
     assert(!JSON.stringify(result.blocks).includes('Do not export disabled text'));
     assert.strictEqual(result.data.storyboard, true);
-    assert.strictEqual(result.data.totalWordCount, 22);
+    assert.strictEqual(result.data.totalWordCount, 30);
     assert.strictEqual(result.data._lightCourseId, undefined);
     assert.strictEqual(h.queries.length, 6);
     assert.strictEqual(h.schemaQueries.length, 4);
@@ -529,15 +633,19 @@ describe('full-course storyboard generation', function() {
       var buffer = await generate(h), zip = await unzipper.Open.buffer(buffer);
       var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
       var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
-      var titleIndex = paragraphs.findIndex(function(paragraph) { return paragraph.includes('<w:pStyle w:val="Title"/>'); });
+      var titleIndex = paragraphs.findIndex(function(paragraph) { return paragraph.includes('<w:pStyle w:val="Heading1"/>'); });
       assert(titleIndex !== -1);
-      assert(paragraphs[titleIndex + 1].includes('>Total word count: 28<'));
+      var tables = xml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g);
+      var rows = tables[tables.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+      var totalCells = rows[rows.length - 1].match(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g);
+      var total = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/.exec(totalCells[2])[1];
+      assert(paragraphs[titleIndex + 1].includes('>Total word count: ' + total + '<'));
       ['Bicycle training', 'Page text', 'Left body', 'Right body', 'Item body', 'c-01', '| 12 words | left', '>4 words | right<']
         .forEach(function(value) { assert(xml.includes(value), value); });
       ['Course introduction', 'Article title', 'Article body', 'Block title', 'Block body', 'Help text', 'Hero image', '>Tags<']
         .forEach(function(value) { assert(!xml.includes(value), value); });
       var headings = paragraphs.filter(function(paragraph) {
-        return paragraph.includes('<w:pStyle w:val="Heading2"/>');
+        return paragraph.includes('<w:pStyle w:val="Heading3"/>');
       });
       assert.strictEqual(headings.length, 2);
       headings.forEach(function(heading, index) {
@@ -565,8 +673,9 @@ describe('full-course storyboard generation', function() {
       assert(xml.indexOf('descr="Component image"') < xml.indexOf('>Left body'));
       assert(xml.indexOf('>Item body') < xml.indexOf('descr="Item image"'));
       var media = zip.files.filter(function(file) { return file.path.startsWith('word/media/') && !file.path.endsWith('/'); });
-      assert.strictEqual(media.length, 1);
-      assert((await media[0].buffer()).equals(png));
+      assert(media.length >= 2);
+      assert(media.some(function(file) { return file.path.endsWith('.svg'); }));
+      assert((await Promise.all(media.map(function(file) { return file.buffer(); }))).some(function(buffer) { return buffer.equals(png); }));
       var custom = zip.files.find(function(file) { return file.path === 'docProps/custom.xml'; });
       if (custom) assert(!(await custom.buffer()).toString().includes('LightCourseWord'));
       var parsed = await new Promise(function(resolve, reject) {
@@ -577,17 +686,17 @@ describe('full-course storyboard generation', function() {
     } finally { filestorage.getStorage = getStorage; }
   });
 
-  it('shows a zero total for an empty course without counting document furniture or excluded course text', async function() {
+  it('includes course body words in the opening total even without course pages', async function() {
     var h = fixture();
     h.course.title = '';
     h.course.displayTitle = '';
     ['contentobject', 'article', 'block', 'component'].forEach(function(type) { h.records[type] = []; });
     var zip = await unzipper.Open.buffer(await generate(h));
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
-    assert(xml.includes('>Total word count: 0<'));
-    assert(xml.indexOf('Untitled course') < xml.indexOf('Total word count: 0'));
+    assert(xml.includes('>Total word count: 2<'));
+    assert(xml.indexOf('Untitled course') < xml.indexOf('Total word count: 2'));
     assert(!xml.includes('Storyboard (export only)'));
-    assert(xml.indexOf('Total word count: 0') < xml.indexOf('Course content'));
+    assert(xml.indexOf('Total word count: 2') < xml.indexOf('Course content'));
   });
 
   it('omits empty component fields including nested items, but keeps configured text, zero strings and review notes', async function() {
@@ -731,7 +840,7 @@ describe('full-course storyboard generation', function() {
       assert(!xml.includes('Image unavailable:'));
       assert(!xml.includes('<w:drawing>'));
       assert(xml.includes('>4 words | right<'));
-      assert(xml.includes('>Total word count: 10<'));
+      assert(xml.includes('>Total word count: 18<'));
       assert(xml.includes('Right body'));
       assert.strictEqual(reads, 0);
     } finally { filestorage.getStorage = getStorage; }
@@ -831,7 +940,7 @@ describe('full-course storyboard generation', function() {
       var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
       ['Glossary', 'Resources'].forEach(function(title) {
         assert(paragraphs.some(function(paragraph) {
-          return paragraph.includes('<w:pStyle w:val="Heading1"/>') &&
+          return paragraph.includes('<w:pStyle w:val="Heading2"/>') &&
             paragraph.includes('>' + title + '<') && paragraph.includes('<w:pageBreakBefore');
         }));
       });
@@ -840,11 +949,12 @@ describe('full-course storyboard generation', function() {
           !paragraph.includes('<w:top') && !paragraph.includes('<w:left') && !paragraph.includes('<w:right');
       });
       assert(horizontalRules.length >= 2);
-      var itemHeadings = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g).filter(function(paragraph) {
-        return paragraph.includes('<w:pStyle w:val="Heading2"/>');
-      });
-      ['Reference sheet', 'Torque'].forEach(function(title) {
-        assert(itemHeadings.some(function(paragraph) { return paragraph.includes('>' + title + '<'); }), title);
+      [['Reference sheet', 'Heading3'], ['Second reference', 'Heading3'], ['Torque', 'Heading3'], ['Power', 'Heading3']]
+        .forEach(function(expected) {
+        assert(paragraphs.some(function(paragraph) {
+          return paragraph.includes('<w:pStyle w:val="' + expected[1] + '"/>') &&
+            paragraph.includes('>' + expected[0] + '<');
+        }), expected[0]);
       });
       assert(!xml.includes('<w:pStyle w:val="Heading4"/>'));
       assert(!xml.includes('<w:pStyle w:val="Heading5"/>'));

@@ -8,6 +8,7 @@ define(function(require) {
     className: 'light-course-word',
     events: {
       'click .light-course-word-export': 'exportWord',
+      'click .light-course-word-audio-export': 'exportAudioScript',
       'click .light-course-word-import': 'confirmImport'
     },
 
@@ -20,6 +21,12 @@ define(function(require) {
     postRender: function() {
       if (this.exportOnly || this.model.isLocked()) this.$('.light-course-word-import-section').hide();
       if (this.exportOnly) this.$('.light-course-word-instructions').text(Origin.l10n.t('app.lightcoursewordversionexportinstructions'));
+      var pluginSelections = this.model.get('pluginSelections') || {};
+      var audioEnabled = (pluginSelections.extensions || []).indexOf('audio') !== -1;
+      this.$('.light-course-word-audio-export')
+        .toggle(audioEnabled)
+        .toggleClass('display-none', !audioEnabled)
+        .prop('hidden', !audioEnabled);
       this.setViewToReady();
     },
 
@@ -55,6 +62,29 @@ define(function(require) {
             self.setBusy(false);
             Origin.trigger('modal:onCancel');
           },
+          error: function(response) { self.showError(response); }
+        });
+      });
+    },
+
+    exportAudioScript: function(event) {
+      event.preventDefault();
+      if (this.busy) return;
+      var pluginSelections = this.model.get('pluginSelections') || {};
+      if ((pluginSelections.extensions || []).indexOf('audio') === -1) {
+        return this.showError({ responseJSON: { message: Origin.l10n.t('app.lightcourseaudiodisabled') } });
+      }
+      this.setBusy(true);
+      var self = this;
+      this.prepare(function(error) {
+        if (self.disposed) return;
+        if (error) return self.showError(error);
+        var url = 'document-export/' + encodeURIComponent(Origin.sessionModel.get('tenantId')) + '/' +
+          encodeURIComponent(self.model.get('_id')) + '?format=audioscript';
+        self.request = exportWord(self.model, {
+          url: url,
+          isDisposed: function() { return self.disposed; },
+          success: function() { self.setBusy(false); },
           error: function(response) { self.showError(response); }
         });
       });

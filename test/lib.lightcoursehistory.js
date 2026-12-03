@@ -300,6 +300,80 @@ describe('light editor timestamps and item audit history (isolated)', function()
     assert.strictEqual(log.metadata.lightCourseId, course._id);
   });
 
+  it('uses the export breakdown for saved and published history without rewriting older rows', async function() {
+    var course = await harness.create('lightcourse', {
+      title: 'Course title', body: 'Course body', revision: 0,
+      contentTree: { children: [{ _id: 'p', type: 'page', title: 'Topic title', children: [] }] },
+      pluginSelections: { extensions: ['resources'] },
+      resourceItems: [{ _id: 'r', title: 'Useful resource', description: 'Read this' }],
+      glossaryItems: [{ _id: 'g', term: 'Inactive term', description: 'Not counted' }],
+      headerData: { versionHistory: [{ version: '0.1', words: 999 }, { version: '0.2', words: 888 }] }
+    });
+    harness.db.getModel = function() { return {
+      populate: function(record) { return Promise.resolve(record); },
+      findOneAndUpdate: function(search, delta, options, next) {
+        var stored = harness.records.lightcourse[0];
+        harness.db.update('lightcourse', search, Object.assign({}, delta.$set, {
+          revision: stored.revision + delta.$inc.revision
+        }), next);
+      }
+    }; };
+    await harness.update('lightcourse', { _id: course._id }, { title: 'Edited title', revision: course.revision });
+    var draft = harness.records.lightcourse[0];
+    assert.strictEqual(draft.headerData.versionHistory[0].words, 999);
+    assert.strictEqual(draft.headerData.versionHistory[1].words, 10);
+    var generator = require('../lib/lightcourse/documentGenerator');
+    var buffer = await new Promise(function(resolve, reject) {
+      generator.generateDocx(draft, harness.db, function(error, result) {
+        if (error) reject(error); else resolve(result);
+      });
+    });
+    var zip = await require('unzipper').Open.buffer(buffer);
+    var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+    assert(xml.includes('>Total word count: 10<'));
+    var tables = xml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g);
+    var rows = tables[tables.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+    var cells = rows[rows.length - 1].match(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g);
+    assert(cells[2].includes('>10<'));
+
+    var versionPlugin = new harness.ContentPlugin();
+    versionPlugin.getModelName = function() { return 'lightcourseversion'; };
+    versionPlugin.hasPermission = function(action, userId, tenantId, item, next) { next(null, true); };
+    harness.manager._contentTypes.lightcourseversion = versionPlugin;
+    await callRoute(harness, 'post /content/lightcourse/:id/versions', {
+      params: { id: course._id }, body: { revision: draft.revision, bump: 'minor' }
+    });
+    var history = harness.records.lightcourse[0].headerData.versionHistory;
+    assert.strictEqual(history[0].words, 999);
+    assert.strictEqual(history[1].words, 10);
+    assert.strictEqual(history[2].words, 10);
+  });
+
+  it('does not save or publish if a component schema cannot be counted', async function() {
+    var course = await harness.create('lightcourse', {
+      title: 'Course', revision: 0, pluginSelections: {},
+      contentTree: { children: [{ _id: 'p', type: 'page', children: [
+        { _id: 'a', type: 'article', children: [{ _id: 'b', type: 'block', children: [
+          { _id: 'c', type: 'component', _component: 'text', title: 'Text' }
+        ] }] }
+      ] }] }
+    });
+    var retrieve = harness.db.retrieve;
+    harness.db.retrieve = function(type, query, options, next) {
+      if (type === 'componenttype') return next(new Error('Schema unavailable'));
+      return retrieve.apply(this, arguments);
+    };
+    var before = JSON.stringify(harness.records.lightcourse[0]);
+    await assert.rejects(harness.update('lightcourse', { _id: course._id }, {
+      title: 'Edited', revision: course.revision
+    }), /Schema unavailable/);
+    await assert.rejects(callRoute(harness, 'post /content/lightcourse/:id/versions', {
+      params: { id: course._id }, body: { revision: course.revision, bump: 'minor' }
+    }), /Schema unavailable/);
+    assert.strictEqual(JSON.stringify(harness.records.lightcourse[0]), before);
+    assert(!harness.records.lightcourseversion || !harness.records.lightcourseversion.length);
+  });
+
   it('replaces a submitted stale timestamp and audits the changed preset fields', async function() {
     var preset = await harness.create('lightcomponentdefault', {
       name: 'Preset', componentType: 'text', values: { body: 'Before' }, updatedAt: '2000-01-01T00:00:00.000Z'

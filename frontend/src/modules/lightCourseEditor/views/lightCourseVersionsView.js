@@ -190,6 +190,7 @@ define(function(require) {
       var self = this;
       this.exportRequest = exportWord(new Backbone.Model({
         _id: id, title: version.contentSnapshot && version.contentSnapshot.title || this.model.get('title'),
+        pluginSelections: version.contentSnapshot && version.contentSnapshot.pluginSelections || {},
         versionNumber: version.versionNumber, tags: version.contentSnapshot && version.contentSnapshot.tags || []
       }), {
         isDisposed: function() { return self.disposed; },

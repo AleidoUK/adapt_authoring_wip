@@ -169,6 +169,24 @@ leaves them unchanged.
 
 The light editor will show a word count for each component and a total for the course. Counts use translatable content only; the Graphics Notes and Developer Notes fields and the document header sections are not counted. Full-course editors will also have component and course word counts for full courses; the Light Editor role alone will not be able to see those full courses.
 
+Light- and full-course storyboard and content-only Word exports end with a topic
+breakdown. The first row counts course, menu and page fields, counting identical
+title and display-title values once per item; each page row uses
+its title, sums component word counts, and estimates duration at 125 words per minute.
+A full-width component or a left/right pair in
+the same block counts as one screen; unpaired half-width components each count
+as one screen. Separate resource and glossary rows count titles and descriptions
+only when their extensions are enabled, leaving screens and duration blank. The
+final word count and duration include these rows and the course and menu row;
+help content is not included. The editable Light Course Word export can still
+show retained items from disabled extensions for re-import, but those items are
+not counted. The opening total in the Light Course Word and
+Full Course storyboard exports uses the same breakdown. New Light Course version
+history counts use these criteria too; earlier history rows are not recalculated,
+although the current open row is refreshed on save. History screen counts still
+count components individually. The editor's separate word-count display uses
+its existing criteria and may differ from the document breakdown.
+
 Courses can be exported as either a Markdown document or a Word document, chosen from an export menu. The documents will include word-count information. Full-course editors will get these document exports for full courses too. These are additional ways to review and work on content: they do not replace the existing Adapt course ZIP export.
 
 Both Markdown and Word documents exported from a light course can be edited and re-imported. Import updates text and supported formatting in a new draft based on the latest version; the user can review it and explicitly create the next minor or major version. It will not change an older saved version.
@@ -195,7 +213,7 @@ their proportions and the half-text-width limit; unavailable images produce a
 visible notice.
 
 The separate content-only Word document is for reading/auditing and cannot be
-imported. The existing storyboard Word export/import remains unchanged.
+imported; storyboard Word import remains available separately.
 **Print / PDF** prints only the reading content, not the editor or its controls.
 Choose **Save as PDF** in the browser's print dialog; browsers do not allow the
 tool to set the printer/PDF destination.
@@ -218,8 +236,7 @@ Screenshot and item-idea controls are available only in the light-course preview
 
 The full-course preview reads saved content across the whole course, not just
 the current page. Save any open editing forms before opening it. Neither this
-preview nor its Word export changes course data or supports Word import. The
-existing storyboard export remains unchanged.
+preview nor its Word export changes course data or supports Word import.
 
 ## Component comments
 

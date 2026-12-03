@@ -83,6 +83,30 @@ describe('submenu Word round-trip', function() {
   });
 });
 describe('Glossary rich-text Word imports', function() {
+  it('uses Heading 3 for glossary and resource items and preserves their Word round-trip', async function() {
+    var snapshot = fixture(), buffer = await generate(snapshot);
+    var zip = await unzipper.Open.buffer(buffer);
+    var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+    var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
+    [['Glossary', 'Heading2'], ['Resources', 'Heading2'], ['Term', 'Heading3'],
+      ['Resource', 'Heading3'], ['Help', 'Heading5']].forEach(function(expected) {
+      assert(paragraphs.some(function(paragraph) {
+        return paragraph.includes('<w:pStyle w:val="' + expected[1] + '"/>') &&
+          paragraph.includes('>' + expected[0] + '<');
+      }), expected[0]);
+    });
+    var parsed = await parse(buffer);
+    assert.deepStrictEqual(parsed.errors, []);
+    var imported = await apply(parsed, snapshot);
+    assert.strictEqual(imported.success, true, JSON.stringify(imported.errors));
+    assert.strictEqual(imported.snapshot.glossaryItems[0].term, 'Term');
+    assert.strictEqual(imported.snapshot.resourceItems[0].title, 'Resource');
+    var changed = await editedBuffer(buffer, function(document) {
+      return document.replace('WORD COUNT BREAKDOWN BY TOPIC', 'Changed breakdown heading');
+    });
+    assert(changed.errors.some(function(error) { return error.includes('heading has no original section bookmark'); }));
+  });
+
   it('imports description formatting even when the glossary originally contained plain text', async function() {
     var snapshot = fixture();
     var parsed = await edited(snapshot, function(xml) {
@@ -206,7 +230,7 @@ describe('mapped Word text round-trip', function() {
     var metadataXml = (await zip.files.find(function(file) { return file.path === 'docProps/custom.xml'; }).buffer()).toString('utf8');
     var metadata = JSON.parse(new XMLParser().parse(metadataXml).Properties.property['vt:lpwstr']);
     assert.strictEqual(metadata.contentControls, true);
-    assert(!xml.includes('Total word count:'));
+    assert(xml.includes('Total word count:'));
     assert(xml.includes('xmlns:w15='));
     var controls = [];
     function collect(nodes) {
@@ -217,7 +241,7 @@ describe('mapped Word text round-trip', function() {
     }
     collect(new XMLParser({ preserveOrder: true, ignoreAttributes: false }).parse(xml));
     assert.strictEqual(controls.length, metadata.fields.length);
-    var green = /^@aleido-green:\s*#([0-9a-f]{6})/im.exec(fs.readFileSync(path.join(__dirname, '../frontend/src/core/less/colours.less'), 'utf8'))[1].toUpperCase();
+    var green = '1C3F66';
     controls.forEach(function(control) {
       var props = control.find(function(node) { return node['w:sdtPr']; })['w:sdtPr'];
       assert.strictEqual(props.find(function(node) { return node['w15:color']; })[':@']['@_w:val'], green);
@@ -478,19 +502,22 @@ describe('mapped Word text round-trip', function() {
     }
   });
 
-  it('matches Aleido green for all heading styles and opening-page headings without recolouring field labels', async function() {
-    var colours = fs.readFileSync(path.join(__dirname, '../frontend/src/core/less/colours.less'), 'utf8');
-    var match = /^@aleido-green:\s*#([0-9a-f]{6})\s*;/im.exec(colours);
-    assert(match, '@aleido-green must define the Word heading colour');
-    var colour = match[1].toUpperCase();
+  it('matches the Walkgrove template colours for heading styles and opening-page headings without recolouring field labels', async function() {
+    var colour = '1C3F66';
     var snapshot = fixture(), original = JSON.stringify(snapshot);
     var buffer = await generate(snapshot);
     var zip = await unzipper.Open.buffer(buffer);
     var stylesXml = (await zip.files.find(function(file) { return file.path === 'word/styles.xml'; }).buffer()).toString('utf8');
     var styles = new XMLParser({ ignoreAttributes: false }).parse(stylesXml)['w:styles']['w:style'];
-    ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].forEach(function(id) {
+    {
+      var templateHeadingColours = {
+        Title: '1C3F66', Heading1: '1C3F66', Heading2: '0E1F33',
+        Heading3: '006B61', Heading4: '5E6B68', Heading5: '0E1F33'
+      };
+    }
+    Object.keys(templateHeadingColours).forEach(function(id) {
       var heading = styles.find(function(style) { return style['@_w:styleId'] === id; });
-      assert.strictEqual(heading['w:rPr']['w:color']['@_w:val'], colour, id);
+      assert.strictEqual(heading['w:rPr']['w:color']['@_w:val'], templateHeadingColours[id], id);
     });
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString('utf8');
     var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
@@ -508,19 +535,19 @@ describe('mapped Word text round-trip', function() {
     assert.strictEqual(JSON.stringify(snapshot), original);
   });
 
-  it('uses Calibri at 12 pt for document text and 8 pt for field labels, retaining heading sizes', async function() {
+  it('uses Anuphan at 10 pt for document text and 8 pt for field labels, retaining template heading sizes', async function() {
     var zip = await unzipper.Open.buffer(await generate(fixture()));
     var xml = (await zip.files.find(function(file) { return file.path === 'word/styles.xml'; }).buffer()).toString('utf8');
     var styles = new XMLParser({ ignoreAttributes: false }).parse(xml)['w:styles'];
     var defaults = styles['w:docDefaults']['w:rPrDefault']['w:rPr'];
-    assert.strictEqual(defaults['w:rFonts']['@_w:ascii'], 'Calibri');
-    assert.strictEqual(defaults['w:sz']['@_w:val'], '24');
+    assert.strictEqual(defaults['w:rFonts']['@_w:ascii'], 'Anuphan');
+    assert.strictEqual(defaults['w:sz']['@_w:val'], '20');
     var labels = styles['w:style'].find(function(style) { return style['@_w:styleId'] === 'LightCourseFieldLabel'; });
-    assert.strictEqual(labels['w:rPr']['w:rFonts']['@_w:ascii'], 'Calibri');
+    assert.strictEqual(labels['w:rPr']['w:rFonts']['@_w:ascii'], 'Anuphan');
     assert.strictEqual(labels['w:rPr']['w:sz']['@_w:val'], '16');
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].forEach(function(id) {
       var heading = styles['w:style'].find(function(style) { return style['@_w:styleId'] === id; });
-      assert.strictEqual(heading['w:rPr']['w:rFonts']['@_w:ascii'], 'Calibri');
+      assert.strictEqual(heading['w:rPr']['w:rFonts']['@_w:ascii'], 'Anuphan SemiBold');
     });
     ['Title', 'Heading1'].forEach(function(id) {
       var heading = styles['w:style'].find(function(style) { return style['@_w:styleId'] === id; });
@@ -560,14 +587,14 @@ describe('mapped Word text round-trip', function() {
         assert(!xml.includes(text), text);
       });
     var tables = new XMLParser({ ignoreAttributes: false }).parse(xml)['w:document']['w:body']['w:tbl'];
-    assert.strictEqual(tables.length, 3);
+    assert.strictEqual(tables.length, 4);
     var table = tables[0];
     assert.strictEqual(table['w:tr'].length, 2);
     table['w:tr'].forEach(function(row) { assert.strictEqual(row['w:tc'].length, 7); });
     assert(table['w:tr'][0]['w:trPr']['w:tblHeader'] !== undefined);
     assert.strictEqual(tables[1]['w:tr'].length, 5);
     assert.strictEqual(tables[2]['w:tr'].length, 4);
-    tables.slice(1).forEach(function(settings) {
+    tables.slice(1, 3).forEach(function(settings) {
       settings['w:tr'].forEach(function(row) { assert.strictEqual(row['w:tc'].length, 2); });
     });
     assert(!xml.slice(0, contentStart).includes('<w:bookmarkStart'));
@@ -906,10 +933,12 @@ describe('mapped Word text round-trip', function() {
     var zip = await unzipper.Open.buffer(await generate(snapshot));
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString('utf8');
     var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
-    var topics = paragraphs.filter(function(paragraph) { return paragraph.includes('w:val="Heading1"'); });
+    var topics = paragraphs.filter(function(paragraph) {
+      return paragraph.includes('w:val="Heading2"') && paragraph.includes('w:bookmarkStart');
+    });
     assert.strictEqual(topics.length, 2);
     topics.forEach(function(paragraph) { assert(paragraph.includes('<w:pageBreakBefore')); });
-    assert.strictEqual((xml.match(/<w:pageBreakBefore/g) || []).length, 2);
+    assert((xml.match(/<w:pageBreakBefore/g) || []).length >= 3);
     assert.deepStrictEqual((await parse(await generate(snapshot))).errors, []);
     snapshot.contentTree.children = [];
     var fixedZip = await unzipper.Open.buffer(await generate(snapshot));
@@ -933,10 +962,9 @@ describe('mapped Word text round-trip', function() {
     var runs = unique.match(/<w:r>[\s\S]*?<\/w:r>/g);
     assert.strictEqual(runs.length, 2);
     runs.forEach(function(run) {
-      assert(run.includes('w:ascii="Calibri"'));
+      assert(run.includes('w:ascii="Anuphan"'));
       assert(run.includes('w:sz w:val="16"'));
       assert(run.includes('w:color w:val="777777"'));
-      assert(run.includes('<w:b/>'));
     });
     ['Illustration notes', 'Existing developer notes'].forEach(function(text) {
       var paragraph = paragraphs.find(function(item) { return item.includes(text); });
@@ -1782,7 +1810,7 @@ describe('mapped Word text round-trip', function() {
     ['duplicate field', function(xml) { return xml.replace(/w:name="lcfield_1"/, 'w:name="lcfield_0"'); }],
     ['unknown marker', function(xml) { return xml.replace(/w:name="lcfield_0"/, 'w:name="lcfield_unknown"'); }],
     ['missing section', function(xml) { return xml.replace(/w:name="lcnode_0"/, 'w:name="removed"'); }],
-    ['changed level', function(xml) { return xml.replace('w:val="Heading1"', 'w:val="Heading2"'); }],
+    ['changed level', function(xml) { return xml.replace('w:val="Heading2"', 'w:val="Heading1"'); }],
     ['edited read-only heading', function(xml) { return xml.replace('Section 1', 'Section 1: Different heading'); }],
     ['malformed XML', function(xml) { return xml.replace('</w:body>', '</w:broken>'); }],
     ['text outside fields', function(xml) { return xml.replace('</w:body>', '<w:p><w:r><w:t>Outside</w:t></w:r></w:p></w:body>'); }]

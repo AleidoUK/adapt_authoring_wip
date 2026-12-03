@@ -158,7 +158,47 @@ define(function(require) {
      */
     getFormData: function() {
       var bookkeeping = this.model.pick('_component', '_componentSchemaSnapshot');
-      return _.omit(Object.assign({}, bookkeeping, this.form ? this.form.getValue() : this.model.toJSON()), '_comments');
+      var values = Object.assign({}, bookkeeping, this.form ? this.form.getValue() : this.model.toJSON());
+      var audioSrc = values.audioSrc;
+      var audioTranscript = values.audioTranscript;
+      delete values.audioSrc;
+      delete values.audioTranscript;
+      var extensions = values._extensions = Object.assign({}, values._extensions);
+      if (this.includeAudio) {
+        var audio = Object.assign({}, extensions._audio);
+        if (audioSrc !== undefined) audio._src = audioSrc;
+        if (audioTranscript !== undefined) audio.transcript = audioTranscript;
+        extensions._audio = audio;
+      }
+      if (this.includeAudio) {
+        var componentItems = Object.assign({}, (extensions._audio || {})._componentItems);
+        var itemAudio = (componentItems._items || []).slice();
+        function remapItems(value) {
+          if (Array.isArray(value)) {
+            value.forEach(function(item, index) {
+              if (!item || typeof item !== 'object') return;
+              var src = item._lightCourseAudioSrc;
+              var transcript = item._lightCourseAudioTranscript;
+              delete item._lightCourseAudioSrc;
+              delete item._lightCourseAudioTranscript;
+              if (src !== undefined || transcript !== undefined) {
+                itemAudio[index] = Object.assign({}, itemAudio[index], {
+                  _src: src === undefined ? itemAudio[index] && itemAudio[index]._src : src,
+                  transcript: transcript === undefined ? itemAudio[index] && itemAudio[index].transcript : transcript
+                });
+              }
+              Object.keys(item).forEach(function(key) { remapItems(item[key]); });
+            });
+          } else if (value && typeof value === 'object') {
+            Object.keys(value).forEach(function(key) { remapItems(value[key]); });
+          }
+        }
+        remapItems(values);
+        componentItems._items = itemAudio;
+        var audioWithItems = Object.assign({}, extensions._audio, { _componentItems: componentItems });
+        extensions._audio = audioWithItems;
+      }
+      return _.omit(values, '_comments');
     },
 
     remove: function() {

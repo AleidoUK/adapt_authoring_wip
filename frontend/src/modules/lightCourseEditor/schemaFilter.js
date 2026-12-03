@@ -61,6 +61,43 @@ define(function(require) {
     return Object.assign({}, field, { inputType: 'LightCourseAsset:' + subtype });
   }
 
+  function findItemAudioProperties(audioNode) {
+    var found = null;
+    function walk(value) {
+      if (found || !value || typeof value !== 'object') return;
+      if (value.type === 'array' && value.items && value.items.properties) {
+        var properties = value.items.properties;
+        if (properties._src || properties.transcript) found = properties;
+        return;
+      }
+      if (value.properties) walk(value.properties);
+      Object.keys(value).forEach(function(key) {
+        if (key !== 'properties') walk(value[key]);
+      });
+    }
+    walk(audioNode._componentItems || audioNode);
+    return found;
+  }
+
+  function addItemAudioFields(properties, itemAudioProperties) {
+    if (!itemAudioProperties) return;
+    var src = itemAudioProperties._src;
+    var transcript = itemAudioProperties.transcript;
+    Object.keys(properties || {}).forEach(function(key) {
+      var field = properties[key];
+      if (!field || typeof field !== 'object') return;
+      if (field.type === 'array' && field.items && field.items.properties) {
+        if (src) field.items.properties._lightCourseAudioSrc =
+          remapAssetField(Object.assign({}, src, { title: src.title || 'Audio' }), 'audio');
+        if (transcript) field.items.properties._lightCourseAudioTranscript =
+          Object.assign({}, transcript, { title: transcript.title || 'Audio transcript' });
+        addItemAudioFields(field.items.properties, itemAudioProperties);
+      } else if (field.properties) {
+        addItemAudioFields(field.properties, itemAudioProperties);
+      }
+    });
+  }
+
   function filterProperties(properties) {
     var filtered = {};
     Object.keys(properties || {}).forEach(function(key) {
@@ -162,6 +199,7 @@ define(function(require) {
       if (audioNode.transcript) {
         filtered.audioTranscript = audioNode.transcript;
       }
+      addItemAudioFields(filtered, findItemAudioProperties(audioNode));
     }
 
     if (options.lightCourseRefs) {

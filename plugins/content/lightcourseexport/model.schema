@@ -20,7 +20,7 @@
     "format": {
       "type": "string",
       "required": true,
-      "enum": ["markdown", "docx"]
+      "enum": ["markdown", "docx", "audioscript"]
     },
     "versionNumber": {
       "type": "string",

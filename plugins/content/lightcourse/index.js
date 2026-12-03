@@ -22,6 +22,7 @@ var contentmanager = require('../../../lib/contentmanager'),
     idRegeneration = require('../../../lib/lightcourse/idRegeneration'),
     permissionAction = require('../../../lib/lightcourse/permissionAction'),
     wordcount = require('../../../lib/lightcoursewordcount'),
+    documentGenerator = require('../../../lib/lightcourse/documentGenerator'),
     versionDiff = require('../../../lib/lightcourse/versionDiff'),
     iconClasses = require('../../../lib/lightcourse/iconClasses');
 var componentComments = require('../../../lib/lightcourse/comments');
@@ -429,7 +430,7 @@ LightCourseContent.prototype.update = function (search, delta, next) {
 
           var merged = Object.assign({}, existing, delta);
 
-          wordcount.computeWordCount(merged, db, function (wcError, wordCountResult) {
+          documentGenerator.countSummary(merged, db, function (wcError, wordCountResult) {
             if (wcError) {
               return next(wcError);
             }
@@ -526,7 +527,7 @@ function nextVersionNumber(draft, bump) {
     var merged = Object.assign({}, draft, snapshot);
     validatePayload(db, merged, user.tenant._id.toString(), function(validationError) {
       if (validationError) return next(new Error(validationError));
-      wordcount.computeWordCount(merged, db, function(error, counts) {
+      documentGenerator.countSummary(merged, db, function(error, counts) {
         if (error) return next(error);
         var versionInfo = nextVersionNumber(draft, bump);
         var number = versionInfo.versionMajor + '.' + versionInfo.versionMinor;
@@ -653,7 +654,7 @@ function publishVersion(req, res) {
         // update's own versionHistory handling, which only ever refreshes the existing open row
         // in place, now that ordinary saves are autosaved on every change rather than only via a
         // manual "Save Draft" click).
-        wordcount.computeWordCount(draft, db, function (wcError, wordCountResult) {
+        documentGenerator.countSummary(draft, db, function (wcError, wordCountResult) {
           if (wcError) {
             res.statusCode = 500;
             return res.json({ success: false, message: wcError.message });

@@ -124,6 +124,8 @@
     "lightcourseauditversionhelp": "History defaults to the active version. Edits belong to the version active when edited; saved-version creation and export entries belong to that saved version. Older records without a recorded version are available under All versions or Unassigned older records.",
     "lightcourseword": "Word export / import",
     "lightcoursewordexport": "Export Word",
+    "lightcourseaudioexport": "Audio Script",
+    "lightcourseaudiodisabled": "The audio extension is not enabled for this course.",
     "lightcoursewordimport": "Import Word",
     "lightcoursewordversion": "Create version on import",
     "lightcoursewordchooseversion": "Choose a minor (part) or major (full) version",
