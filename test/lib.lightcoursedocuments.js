@@ -234,8 +234,26 @@ describe('generateAudioScriptDocx', function() {
     assert(paragraph('Topic title').includes('<w:spacing'));
     assert(paragraph('Welcome').includes('w:before="400"'));
     assert(paragraph('Visible first item').includes('w:val="Heading4"'));
+    assert(paragraph('13 words'));
+    assert(xml.includes('>Total word count: 13<'));
+    assert(xml.includes('WORD COUNT BREAKDOWN BY TOPIC'));
+    assert(xml.includes('>TOTAL</w:t>'));
     var boxes = xml.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g) || [];
-    assert.strictEqual(boxes.length, 5);
+    assert.strictEqual(boxes.length, 6);
+    var summaryRows = boxes[boxes.length - 1].match(/<w:tr(?:\s[^>]*)?>[\s\S]*?<\/w:tr>/g);
+    function rowValues(row) {
+      return (row.match(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g) || []).map(function(cell) {
+        return (cell.match(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/) || [null, ''])[1];
+      });
+    }
+    assert.deepStrictEqual(summaryRows.map(rowValues), [
+      ['Title', 'Screens', 'Wordcount', 'Duration', 'Comments'],
+      ['Course and menu', '', '0', '', ''],
+      ['Topic title', '1', '13', '1 min', ''],
+      ['Resources', '', '0', '', ''],
+      ['Glossary', '', '0', '', ''],
+      ['TOTAL', '1', '13', '1 min', '']
+    ]);
     ['Component transcript', 'First transcript', 'Second transcript', 'Untitled transcript', 'Orphan transcript']
       .forEach(function(text) {
         var box = boxes.find(function(value) { return value.includes('>' + text + '<'); });
