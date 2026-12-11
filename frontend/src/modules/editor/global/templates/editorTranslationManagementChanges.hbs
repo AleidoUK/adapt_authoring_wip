@@ -1,0 +1,35 @@
+<section class="translation-management-changes">
+  <h3>{{t 'app.translationcomparison'}}: {{title}}</h3>
+  <p>{{summary}}</p>
+  <p>{{t 'app.translationcomparisonnotice'}}</p>
+  <p>{{t 'app.translationeditlimitations'}}</p>
+  {{#if languageChanged}}<p>{{t 'app.translationsourcelanguagechanged'}}</p>{{/if}}
+  {{#unless changes.length}}<p>{{t 'app.translationnofieldchanges'}}</p>{{/unless}}
+  {{#each changes}}
+  <article class="translation-management-change">
+    <h4>{{label}}</h4>
+    <p class="translation-resolution-status">{{resolutionMessage}}</p>
+    {{#if targetChanged}}<p>{{t 'app.translationfieldtargetchanged'}}</p>{{/if}}
+    <p>{{location}}</p>
+    {{#if previousLocation}}<p>{{../previousLocationLabel}}: {{previousLocation}}</p>{{/if}}
+    {{#if previous}}<p>{{../previousLabel}}</p><pre>{{previous.value}}</pre>{{/if}}
+    {{#if current}}<p>{{../currentLabel}}</p><pre>{{current.value}}</pre>{{/if}}
+    {{#if translationAvailable}}
+    <p>{{../translationLabel}}</p><pre class="translation-current-value">{{translationValue}}</pre>
+    {{#if editorType}}
+    <button class="btn editor-translation-edit-record" data-copy-id="{{../copyId}}" data-type="{{editorType}}" data-record-id="{{editorId}}">{{t 'app.translationeditrecord'}}</button>
+    {{/if}}
+    {{#if canEdit}}
+    <p><label for="translation-field-{{fieldId}}">{{t 'app.translationeditvalue'}}</label></p>
+    <textarea id="translation-field-{{fieldId}}" class="editor-translation-field-value" data-field-id="{{fieldId}}" rows="5">{{translationValue}}</textarea>
+    <p><button class="btn editor-translation-save-field" data-field-id="{{fieldId}}">{{t 'app.translationsavefield'}}</button></p>
+    {{/if}}
+    {{else}}
+    <p>{{translationMessage}}</p>
+    {{/if}}
+  </article>
+  {{/each}}
+  {{#if canUpdate}}
+  <button class="btn editor-translation-discard" disabled>{{t 'app.translationdiscarddrafts'}}</button>
+  {{/if}}
+</section>

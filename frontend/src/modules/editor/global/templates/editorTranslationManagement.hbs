@@ -1,0 +1,53 @@
+<div class="editor-translation-management">
+  <section class="translation-management-transfer">
+    <h1>{{t 'app.translationexport'}}</h1>
+    <p>&nbsp;</p>
+    <p><label for="editor-translation-format">{{t 'app.translationformat'}}</label>
+      <select id="editor-translation-format" class="editor-document-translation-format">
+        <option value="xliff">XLIFF 1.2</option>
+        <option value="json">JSON</option>
+        <option value="csv">CSV</option>
+      </select>
+      <button class="btn primary editor-document-translation">{{t 'app.translationexport'}}</button>
+    </p>
+    <p>&nbsp;</p>
+    <p>{{t 'app.translationexportnotice'}}</p>
+    <p>&nbsp;</p>
+  <hr>
+  <p>&nbsp;</p>
+    <h1>{{t 'app.translationimport'}}</h1>
+    <p>&nbsp;</p>
+    <p><label for="editor-translation-file">{{t 'app.translationfile'}}</label>
+      <input id="editor-translation-file" class="editor-document-translation-file" type="file" accept=".xlf,.xliff,.json,.csv">
+    </p>
+    <p>&nbsp;</p>
+    <p><label for="editor-translation-language">{{t 'app.translationtargetlanguage'}}</label>
+      <input id="editor-translation-language" class="editor-document-translation-language" type="text" placeholder="fr, es, pt-BR">
+    </p>
+    <p>&nbsp;</p>
+    <p><label for="editor-translation-direction">{{t 'app.translationdirection'}}</label>
+      <select id="editor-translation-direction" class="editor-document-translation-direction">
+        <option value="ltr">{{t 'app.translationltr'}}</option>
+        <option value="rtl">{{t 'app.translationrtl'}}</option>
+      </select>
+    </p>
+    <p>&nbsp;</p>
+    <p><button class="btn primary editor-document-translation-import">{{t 'app.translationimport'}}</button></p>
+    <p>&nbsp;</p>
+    <p><button class="btn primary editor-document-open-translation" hidden>{{t 'app.translationopencopy'}}</button></p>
+    <p>&nbsp;</p>
+    <p class="editor-document-status" role="alert" hidden></p>
+  </section>
+  <p>&nbsp;</p>
+  <hr>
+  <p>&nbsp;</p>
+  <p>{{t 'app.translationmanageintro'}}</p>
+  <p>&nbsp;</p>
+  <button class="btn editor-translation-refresh">{{t 'app.translationrefresh'}}</button>
+  <p>&nbsp;</p>
+  <p class="editor-translation-message" role="status" aria-live="polite"></p>
+  <p>&nbsp;</p>
+  <div class="editor-translation-list"></div>
+  <p>&nbsp;</p>
+  <div class="editor-translation-comparison"></div>
+</div>

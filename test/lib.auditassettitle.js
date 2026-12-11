@@ -12,6 +12,7 @@ function harness() {
   app.contentmanager = {
     addContentHook: function(action, type, options, hook) {
       if (options.when === 'post') hooks[action] = hook;
+      hooks[action + ':' + options.when] = hook;
     },
     create: function(type, entry, callback) { saved.push(entry); callback(null, entry); },
     retrieve: function(type, query, options, callback) { callback(null, logs); }
@@ -48,6 +49,7 @@ function harness() {
         status: function(value) { status = value; return this; },
         json: function(body) { resolve({ status: status, body: body }); }
       });
+
     });
   };
   h.lookups = function() { return lookups; };
@@ -93,5 +95,25 @@ describe('course asset audit labels', function() {
     var result = await h.request('/auditlog/course/:courseId');
     assert.strictEqual(result.status, 500);
     assert.strictEqual(result.body.message, 'Lookup failed');
+  });
+});
+
+describe('guarded update audit hooks', function() {
+  it('records successful updates and removes only the aborted update snapshot', function() {
+    var h = harness();
+    h.logs.unshift({ _id: 'component', _type: 'component', _courseId: 'course', title: 'Original' });
+    var first = [{ _id: 'component' }, {}], second = [{ _id: 'component' }, {}];
+    function done(error) { assert.ifError(error); }
+    h.hooks['update:pre'](first, done, 'component');
+    h.hooks['update:pre'](second, done, 'component');
+    h.hooks['update:abort'](first, done, 'component');
+    h.hooks['update:post']({ _id: 'component', _type: 'component', _courseId: 'course', title: 'Updated' }, done, 'component');
+    assert.strictEqual(h.saved.length, 1);
+    assert.strictEqual(h.saved[0].changes[0].oldValue, 'Original');
+    assert.strictEqual(h.saved[0].changes[0].newValue, 'Updated');
+    h.hooks['update:pre'](first, done, 'component');
+    h.hooks['update:abort'](first, done, 'component');
+    h.hooks['update:post']({ _id: 'component', _type: 'component', _courseId: 'course', title: 'Other' }, done, 'component');
+    assert.strictEqual(h.saved.length, 1);
   });
 });

@@ -600,6 +600,10 @@
       "title": "Share with specific users",
       "help": "Specifies which colleagues will be able to see this course from the 'Shared courses' option"
     },
+    "_translation": {
+      "type": "object",
+      "editorOnly": true
+    },
     "themeSettings": {
       "type": "object"
     },

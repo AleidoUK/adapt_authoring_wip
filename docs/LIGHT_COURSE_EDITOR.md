@@ -240,6 +240,45 @@ preview nor its Word export changes course data or supports Word import.
 The **Export document** overlay also offers **Export storyboard** and, when the
 Audio extension is enabled for the course, **Audio Script** as a Word download.
 
+Choose a format and **Export translation** in the same overlay to download saved
+translatable content in course order as XLIFF 1.2, JSON or CSV. Disabled and empty
+fields are omitted. Translate every target field, keeping source text, mapping metadata,
+markup, links and placeholders intact. Choose the translated file, target language code
+(for example `fr` or `pt-BR`) and text direction, then select **Import translation**.
+The source must not have changed since export. Import creates a linked private copy
+for review; the original is unchanged. Select **Open translated course** when ready.
+
+The importer accepts the exported XLIFF 1.2 structure with plain-text source and
+target elements; translation tools that add inline XML or restructure it are not yet
+supported. It conservatively requires markup and protected links/placeholders to match
+the source, while allowing translation of `alt`, `title` and `aria-label` attributes.
+Internal links of the form `<a href="#/id/PAGE_ID">` are remapped to the copied page;
+other rich-text link forms are not remapped. If an error identifies an incomplete copy,
+check and remove that private copy manually. Translation drafts use shared library assets.
+New translation copies also retain the original translatable source text in the tenant database
+to support a future selective-update workflow. The review and selective-update interface is not
+available yet; older copies do not have this baseline.
+
+When AI translation is enabled by an administrator, **AI Translate Course** appears beneath
+**Export document**. Save the course, select an Azure client, target language and direction,
+acknowledge the Azure data/charges notice and start translation. The result is a private linked
+copy requiring review. Optionally select a named glossary matching the client and both languages;
+select **No glossary** to translate without one. A Super Admin can add or replace client
+credentials and glossary links for the selected client in the overlay. Saved keys and links
+cannot be viewed again. Glossaries must be direct, publicly reachable Azure Blob HTTPS CSV links,
+with any needed SAS token, and have two columns headed `source,target` (UTF-8; up to 1,000 terms
+and 2 MB). Terms are matched case-insensitively, longest first, with word boundaries; terms cannot
+span markup, entities or placeholders. Accessible text attributes are included. The specified
+target term is inserted exactly, so review inflection and context. If a selected glossary is
+unavailable or invalid, translation stops rather than continuing without it.
+
+You can close the overlay and reopen it to check the job's phase and completed Azure batches.
+Only the author who started it can open its resulting private copy. If the job stops reporting
+progress, contact a Super Admin. It will not be retried automatically: an administrator must
+confirm the old worker has stopped on all servers and check for incomplete copies before
+releasing it. Azure may already have charged for requests. If the status cannot be checked or
+the initial connection is lost, do not immediately retry; check the status and course list first.
+
 ## Component comments
 
 Light courses have a **Comments** section in each component editor. Add a plain-text

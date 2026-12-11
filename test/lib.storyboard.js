@@ -1021,6 +1021,7 @@ function routeHarness() {
   var schemaDb = {};
   var db = { retrieve: function(type, query, options, callback) {
     h.reads++;
+    h.courseOptions = options;
     assert.strictEqual(type, 'course');
     assert.strictEqual(query._tenantId, 'tenant');
     callback(h.readError, h.course ? [h.course] : []);
@@ -1039,6 +1040,15 @@ function routeHarness() {
     '../../lib/usermanager': { getCurrentUser: function() { return h.user; } },
     '../../lib/configuration': { getConfig: function(key) { assert.strictEqual(key, 'dbName'); return 'master'; } },
     '../../lib/logger': { log: function() {} }, '../../lib/lightcourse/documentGenerator': {},
+    '../../lib/fullCourseTranslationInventory': { build: async function(course, actualDb, actualSchemaDb) {
+      h.generated++;
+      assert.strictEqual(actualDb, db);
+      assert.strictEqual(actualSchemaDb, schemaDb);
+      if (h.generateError) throw h.generateError;
+      return { version: 1, courseId: 'course', sourceLanguage: 'en', snapshot: 'a'.repeat(64),
+        warnings: h.inventoryWarnings || [], fields: [{ id: 'field', recordType: 'course', recordId: 'course',
+          location: [], path: ['title'], value: 'E-bikes' }] };
+    } },
     '../../lib/storyboard': { generate: function(course, actualDb, actualSchemaDb, schemas, callback) {
       h.generated++;
       assert.strictEqual(actualDb, db); assert.strictEqual(actualSchemaDb, schemaDb);
@@ -1072,7 +1082,8 @@ function routeHarness() {
         send: function(output) { resolve({ status: this.code, output: output, headers: this.headers }); },
         json: function(body) { resolve({ status: this.code, body: body, headers: this.headers }); }
       };
-      h.routes['/document-export/:tenant/:id/' + (preview === 'audio' ? 'audio-script.docx' : preview ? 'content-preview' : 'storyboard.docx')]({
+      h.routes['/document-export/:tenant/:id/' + (preview === 'translation' ? 'translation' :
+        preview === 'audio' ? 'audio-script.docx' : preview ? 'content-preview' : 'storyboard.docx')]({
         params: { tenant: tenant || 'tenant', id: 'course' }, query: query || {}
       }, res);
     });
@@ -1105,6 +1116,36 @@ describe('full-course storyboard route', function() {
     var result = await h.request();
     assert.strictEqual(result.status, 500);
     assert.strictEqual(result.body.message, 'Cannot build storyboard');
+  });
+});
+
+describe('full-course translation export route', function() {
+  it('downloads each format after course permission checks using unpopulated source data', async function() {
+    for (var format of ['xliff', 'csv', 'json']) {
+      var h = routeHarness(), result = await h.request('tenant', { format: format }, 'translation');
+      assert.strictEqual(result.status, 200);
+      assert.strictEqual(result.headers['Cache-Control'], 'no-store');
+      assert(result.headers['Content-Disposition'].includes('_translation.' + (format === 'xliff' ? 'xlf' : format)));
+      assert(result.output.includes('E-bikes'));
+      assert.strictEqual(h.courseOptions.populate, undefined);
+      assert.strictEqual(h.generated, 1);
+    }
+  });
+
+  it('rejects invalid formats, unauthorized users and incomplete inventories', async function() {
+    var h = routeHarness();
+    assert.strictEqual((await h.request('tenant', { format: 'pdf' }, 'translation')).status, 400);
+    assert.strictEqual(h.reads, 0);
+    h.roleAllowed = false;
+    assert.strictEqual((await h.request('tenant', { format: 'json' }, 'translation')).status, 403);
+    h.roleAllowed = true; h.courseAllowed = false;
+    assert.strictEqual((await h.request('tenant', { format: 'json' }, 'translation')).status, 403);
+    h.courseAllowed = true; h.inventoryWarnings = [{ code: 'unmapped', recordType: 'component',
+      recordId: 'component', path: ['properties', 'missing'] }];
+    var result = await h.request('tenant', { format: 'json' }, 'translation');
+    assert.strictEqual(result.status, 422);
+    assert(result.body.message.includes('unmapped'));
+    assert(result.body.message.includes('missing'));
   });
 });
 
@@ -1187,12 +1228,53 @@ describe('full-course audio script', function() {
 });
 
 describe('full-course document export overlay (isolated)', function() {
+  it('only checks AI translation availability when the feature is enabled', function() {
+    var requests = [], button = { length: 1, hidden: true, prop: function(key, value) { this[key] = value; } };
+    var origin = { constants: {}, sessionModel: { get: function() { return 'tenant'; } } };
+    function jquery() { return { on: function() {} }; }
+    jquery.ajax = function(options) {
+      var request = { options: options, done: function(callback) { this.success = callback; return this; },
+        fail: function(callback) { this.failure = callback; return this; } };
+      requests.push(request);
+      return request;
+    };
+    var proto = load('frontend/src/modules/sidebar/views/sidebarItemView.js', {
+      'core/origin': origin, 'core/views/originView': { extend: function(value) { return value; } },
+      './sidebarFieldsetFilterView': {}, backbone: {}, 'core/helpers': {},
+      'modules/editor/global/views/editorDocumentExportView': {},
+      'modules/editor/global/views/editorAITranslationView': {},
+      'modules/editor/global/views/editorTranslationManagementView': {}
+    }, { $: jquery, window: {} });
+    var view = Object.create(proto);
+    view.$ = function(selector) { return selector === '.editor-common-sidebar-ai-translate' ? button : {}; };
+    view.onWindowClick = function() {};
+    view.postRender();
+    assert.strictEqual(requests.length, 0);
+    origin.constants.enableAITranslation = true;
+    view.postRender();
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients');
+    requests[0].success();
+    assert.strictEqual(button.hidden, false);
+  });
+
+  it('exposes the AI feature flag, but not unrelated server configuration, to the client', function() {
+    var config = require('../lib/configuration'), previous = config.conf;
+    try {
+      config.conf = { enableAITranslation: true, translationSecret: 'not-for-client' };
+      var exposed = config.getAllClientSideConfigs();
+      assert.strictEqual(exposed.enableAITranslation, true);
+      assert.strictEqual(exposed.translationSecret, undefined);
+    } finally { config.conf = previous; }
+  });
+
   it('opens the document overlay beneath source export', function() {
     var template = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/partials/part_editorCommon.hbs'), 'utf8');
     assert(template.indexOf('editor-common-sidebar-document-export') > template.indexOf('editor-common-sidebar-export'));
+    assert(template.indexOf('editor-common-sidebar-ai-translate') > template.indexOf('editor-common-sidebar-document-export'));
     assert(template.indexOf('editor-common-sidebar-document-export') < template.indexOf('class="separator"'));
     assert(!template.includes('editor-common-sidebar-storyboard'));
-    var opened, modalView = {}, course = new Backbone.Model({ _id: 'course' });
+    var opened, modalView = {}, aiView = {}, managementView = {}, course = new Backbone.Model({ _id: 'course' });
     var proto = load('frontend/src/modules/sidebar/views/sidebarItemView.js', {
       'core/origin': {
         editor: { data: { course: course } },
@@ -1201,13 +1283,21 @@ describe('full-course document export overlay (isolated)', function() {
       },
       'core/views/originView': { extend: function(proto) { return proto; } },
       './sidebarFieldsetFilterView': {}, backbone: {}, 'core/helpers': {},
-      'modules/editor/global/views/editorDocumentExportView': modalView
+      'modules/editor/global/views/editorDocumentExportView': modalView,
+      'modules/editor/global/views/editorAITranslationView': aiView,
+      'modules/editor/global/views/editorTranslationManagementView': managementView
     });
     proto[proto.events['click button.editor-common-sidebar-document-export']]();
     assert.strictEqual(opened.event, 'modal:open');
     assert.strictEqual(opened.view, modalView);
     assert.strictEqual(opened.options.model, course);
     assert.strictEqual(opened.options._shouldShowDoneButton, false);
+    proto[proto.events['click button.editor-common-sidebar-ai-translate']]();
+    assert.strictEqual(opened.view, aiView);
+    assert.strictEqual(opened.options.model, course);
+    proto[proto.events['click button.editor-common-sidebar-translations']]();
+    assert.strictEqual(opened.view, managementView);
+    assert.strictEqual(opened.options.model, course);
   });
 
   it('gates audio, opens the preview and safely handles downloads and errors', function() {
@@ -1216,7 +1306,8 @@ describe('full-course document export overlay (isolated)', function() {
     function element(selector) {
       return elements[selector] || (elements[selector] = {
         prop: function(key, value) { this[key] = value; return this; },
-        text: function(value) { this.value = value; return this; }
+        text: function(value) { this.value = value; return this; },
+        val: function() { return this.value; }
       });
     }
     var course = new Backbone.Model({ _id: 'course', title: 'E-bikes' });
@@ -1250,5 +1341,178 @@ describe('full-course document export overlay (isolated)', function() {
     options.success(); assert.strictEqual(view.busy, false);
     view.exportAudio(); view.remove();
     assert.strictEqual(aborted, 1); assert.strictEqual(removed, true); assert.strictEqual(options.isDisposed(), true);
+  });
+
+  it('loads named glossaries for the selected client and filters them by both languages', function() {
+    var elements = {}, requests = [];
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '', options: [],
+        prop: function(key, value) { this[key] = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        val: function(value) {
+          if (!arguments.length) return this.value;
+          this.value = this.options.length && !this.options.some(function(option) { return option.value === value; }) ? null : value;
+          return this;
+        },
+        empty: function() { this.options = []; this.value = ''; return this; },
+        append: function(option) { this.options.push(option); return this; }
+      });
+    }
+    function jquery() {
+      return { val: function(value) { this.value = value; return this; },
+        text: function(value) { this.label = value; return this; },
+        appendTo: function(select) { select.options.push(this); return this; } };
+    }
+    jquery.ajax = function() {
+      var request = { done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; },
+        abort: function() { this.aborted = true; } };
+      requests.push(request);
+      return request;
+    };
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { editor: { data: { config: new Backbone.Model({ _defaultLanguage: 'en' }) } },
+        sessionModel: { get: function() { return 'tenant'; } }, l10n: { t: function(key) { return key; } } },
+      'core/views/originView': { extend: function(proto) { return proto; } }
+    }, { $: jquery });
+    var view = Object.create(proto); view.$ = element;
+    element('.ai-translation-client').value = 'client';
+    element('.ai-translation-language').value = 'fr';
+    view.loadGlossaries();
+    assert.strictEqual(view.glossariesReady, false);
+    requests[0].onDone({ glossaries: [
+      { name: 'french', sourceLanguage: 'en', targetLanguage: 'fr' },
+      { name: 'spanish', sourceLanguage: 'en', targetLanguage: 'es' },
+      { name: 'other', sourceLanguage: 'de', targetLanguage: 'fr' }
+    ] });
+    assert.strictEqual(view.glossariesReady, true);
+    assert.deepStrictEqual(element('.ai-translation-glossary').options.map(function(option) { return option.value; }), ['', 'french']);
+    element('.ai-translation-glossary').val('french');
+    element('.ai-translation-language').value = 'es';
+    view.renderGlossaries();
+    assert.deepStrictEqual(element('.ai-translation-glossary').options.map(function(option) { return option.value; }), ['', 'spanish']);
+    assert.strictEqual(element('.ai-translation-glossary').value, '');
+    view.loadGlossaries();
+    requests[1].onFail({ status: 500, responseJSON: { message: 'Unavailable' } }, 'error');
+    assert.strictEqual(view.glossariesReady, false);
+    assert.strictEqual(element('.ai-translation-status').textValue, 'Unavailable');
+    view.loadGlossaries();
+    requests[2].onDone({});
+    assert.strictEqual(view.glossariesReady, false);
+  });
+
+  it('shows persistent job progress and requires confirmation to release a stale job', function() {
+    var elements = {}, requests = [], timers = [];
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        text: function(value) { this.value = value; return this; }
+      });
+    }
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function() {} },
+      'core/views/originView': { extend: function(proto) { return proto; } }
+    }, { setTimeout: function(callback) { timers.push(callback); return timers.length; },
+      clearTimeout: function() {}, $: { ajax: function(options) {
+        var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+          fail: function(callback) { this.onFail = callback; return this; }, abort: function() {} };
+        requests.push(item); return item;
+      } } });
+    var view = Object.create(proto);
+    view.model = new Backbone.Model({ _id: 'course' }); view.$ = element;
+    view.loadJob();
+    view.loadJob();
+    requests[0].onDone({ job: null });
+    assert.strictEqual(view.jobLoaded, undefined);
+    requests[1].onDone({ job: { jobId: 'job', status: 'running', phase: 'translating',
+      completedBatches: 1, totalBatches: 3, stale: true, owner: true,
+      copyId: 'copy', canRecover: true } });
+    assert.strictEqual(element('.ai-translation-start').disabled, true);
+    assert(element('.ai-job-status').value.includes('1/3'));
+    assert(element('.ai-job-status').value.includes('copy'));
+    assert.strictEqual(element('.ai-job-recovery').hidden, false);
+    view.recoverJob();
+    assert.strictEqual(requests.length, 2);
+    element('.ai-job-confirm').checked = true;
+    view.recoverJob();
+    assert.strictEqual(JSON.parse(requests[2].options.data).confirmed, true);
+    requests[2].onDone();
+    requests[3].onDone({ job: { jobId: 'job', status: 'interrupted', owner: true, copyId: 'copy' } });
+    assert.strictEqual(element('.ai-translation-start').disabled, false);
+    assert(element('.ai-job-status').value.includes('copy'));
+    assert.strictEqual(element('.ai-job-recovery').hidden, true);
+  });
+
+  it('requires Azure consent, reports disconnects and opens the completed copy on request', function() {
+    var elements = {}, requests = [], events = [], navigated;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        text: function(value) { this.value = value; return this; },
+        val: function(value) { if (arguments.length) { this.value = value; return this; } return this.value; }
+      });
+    }
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { editor: { data: { config: new Backbone.Model({ _defaultLanguage: 'en' }) } },
+        sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function(event) { events.push(event); },
+        router: { navigateTo: function(path) { navigated = path; } } },
+      'core/views/originView': { extend: function(proto) { return proto; } }
+    }, { clearTimeout: function() {}, $: { ajax: function(options) {
+      var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(item); return item;
+    } } });
+    var view = Object.create(proto);
+    view.model = new Backbone.Model({ _id: 'course' }); view.$ = element;
+    view.loadClients = function() {};
+    view.loadJob = function() {};
+    view.setViewToReady = function() {};
+    view.postRender();
+    view.jobLoaded = true;
+    assert.strictEqual(element('.ai-translation-source-language').value, 'en');
+    element('.ai-translation-client').value = 'client';
+    element('.ai-translation-language').value = 'fr';
+    element('.ai-translation-direction').value = 'ltr';
+    element('.ai-translation-consent').checked = false;
+    view.translate();
+    assert.strictEqual(requests.length, 0);
+    element('.ai-translation-consent').checked = true;
+    view.translate();
+    assert.strictEqual(requests.length, 0);
+    assert.strictEqual(element('.ai-translation-status').value, 'app.aiglossaryunavailable');
+    view.glossariesReady = true;
+    element('.ai-translation-glossary').value = 'french';
+    view.translate();
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/course/course');
+    assert.strictEqual(JSON.parse(requests[0].options.data).consent, true);
+    assert.strictEqual(JSON.parse(requests[0].options.data).glossary, 'french');
+    assert.strictEqual(view.busy, true);
+    requests[0].onFail({ status: 0 });
+    assert.strictEqual(element('.ai-translation-status').value, 'app.aitranslationdisconnected');
+    assert.strictEqual(view.busy, false);
+    view.jobLoaded = true;
+    view.translate();
+    requests[1].onDone({ jobId: 'job' });
+    view.job = { status: 'completed', owner: true, copyId: 'copy' };
+    view.renderJob();
+    assert.strictEqual(element('.ai-job-status').value, 'app.aitranslationcomplete');
+    assert.strictEqual(navigated, undefined);
+    view.openCopy();
+    assert.strictEqual(navigated, 'editor/copy/menu');
+    assert(events.includes('modal:disableCancelButton'));
+    assert(events.includes('modal:enableCancelButton'));
+    element('.ai-client-name').value = 'client';
+    element('.ai-client-endpoint').value = 'https://test.cognitiveservices.azure.com';
+    element('.ai-client-region').value = 'westus';
+    element('.ai-client-key').value = 'synthetic-key';
+    element('.ai-client-replace').checked = false;
+    view.saveClient();
+    assert.strictEqual(JSON.parse(requests[2].options.data).credentials.key, 'synthetic-key');
+    requests[2].onFail({ status: 422, responseJSON: { message: 'Invalid endpoint' } });
+    assert.strictEqual(element('.ai-client-key').value, '');
+    assert.strictEqual(element('.ai-translation-status').value, 'Invalid endpoint');
   });
 });

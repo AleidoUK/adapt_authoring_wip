@@ -39,6 +39,7 @@ define(function(require) {
       var self = this;
       this.busy = true;
       this.$('button').prop('disabled', true);
+      this.$('select').prop('disabled', true);
       this.$('.editor-document-status').prop('hidden', true);
       this.request = exportWord(this.model, {
         url: this.baseUrl() + path,
@@ -55,6 +56,8 @@ define(function(require) {
     setBusy: function(busy) {
       this.busy = busy;
       this.$('button').prop('disabled', busy);
+      this.$('select').prop('disabled', busy);
+      this.$('input').prop('disabled', busy);
     },
 
     showContentPreview: function() {

@@ -1,0 +1,13 @@
+{{#each translations}}
+<section class="translation-management-copy">
+  <h3>{{title}}</h3>
+  <p>{{../languageLabel}}: {{language}}</p>
+  <p>{{../reviewLabel}}: {{status}}</p>
+  <p>{{freshness}}</p>
+  <p>{{baseline}}</p>
+  <button class="btn editor-translation-open" data-copy-id="{{id}}">{{t 'app.translationopencopy'}}</button>
+  {{#if canCompare}}
+  <button class="btn editor-translation-compare" data-copy-id="{{id}}" data-copy-title="{{title}}">{{t 'app.translationcompare'}}</button>
+  {{/if}}
+</section>
+{{/each}}

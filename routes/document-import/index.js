@@ -20,6 +20,8 @@
  */
 
 var fs = require('fs');
+var path = require('path');
+var TextDecoder = require('util').TextDecoder;
 var formidable = require('formidable');
 var IncomingForm = formidable.IncomingForm;
 
@@ -103,6 +105,73 @@ function detectFormat(fields, fileName) {
   }
   return /\.docx$/i.test(fileName || '') ? 'docx' : 'markdown';
 }
+
+server.post('/document-import/:tenant/:courseId/translation', function(req, res) {
+  var user = usermanager.getCurrentUser(), tenantId = req.params.tenant;
+  if (!user || !user._id || !user.tenant || !user.tenant._id || String(user.tenant._id) !== tenantId) {
+    return res.status(401).json({ success: false, message: 'You are not permitted to do that' });
+  }
+  var resource = permissions.buildResourceString(tenantId, '/api/content/course/' + req.params.courseId);
+  permissions.hasPermission(String(user._id), 'read', resource, function(error, allowed) {
+    if (error) return handleError(res, 500, error);
+    if (!allowed) return res.status(403).json({ success: false, message: 'You are not permitted to do that' });
+    origin().contentmanager.getContentPlugin('course', function(error, plugin) {
+      if (error) return handleError(res, 500, error);
+      plugin.retrieve({ _id: req.params.courseId }, {}, function(error, courses) {
+        if (error) return handleError(res, error instanceof contentmanager.errors.ContentPermissionError ? 403 : 500, error);
+        if (!courses || courses.length !== 1) return res.status(404).json({ success: false, message: 'Course not found.' });
+        plugin.hasPermission('create', user._id, user.tenant._id, {}, function(error, allowed) {
+          if (error) return handleError(res, 500, error);
+          if (!allowed) return res.status(403).json({ success: false, message: 'You are not permitted to create a course.' });
+          receiveUpload(plugin);
+        });
+      });
+    });
+  });
+  function receiveUpload(plugin) {
+    var form = new IncomingForm(), uploadPaths = [], cleaned = false;
+    form.maxFileSize = configuration.getMaxFileUploadSize();
+    form.on('fileBegin', function(name, file) { uploadPaths.push(file.path); });
+    function cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      uploadPaths.forEach(function(file) {
+        fs.unlink(file, function(error) {
+          if (error && error.code !== 'ENOENT') logger.log('error', 'Could not remove translation import upload', error);
+        });
+      });
+    }
+    res.once('finish', cleanup);
+    res.once('close', cleanup);
+    form.parse(req, function(error, fields, files) {
+      if (error) return handleError(res, 400, error);
+      var file = files.file;
+      if (!file || Array.isArray(file) || uploadPaths.length !== 1) return res.status(400).json({ success: false, message: 'Choose one translation file.' });
+      var extension = path.extname(file.name || '').toLowerCase();
+      var formats = { '.json': 'json', '.csv': 'csv', '.xlf': 'xliff', '.xliff': 'xliff' };
+      if (!formats[extension] || typeof fields.targetLanguage !== 'string' || !['ltr', 'rtl'].includes(fields.direction)) {
+        return res.status(400).json({ success: false, message: 'Choose an XLIFF, JSON or CSV file, target language and text direction.' });
+      }
+      fs.readFile(file.path, function(error, bytes) {
+        if (error) return handleError(res, 500, error);
+        var text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch (decodeError) {
+          return res.status(422).json({ success: false, message: 'The translation file must be valid UTF-8.' });
+        }
+        plugin.importTranslationCopy({ sourceCourseId: req.params.courseId, format: formats[extension], text: text,
+          targetLanguage: fields.targetLanguage, direction: fields.direction }, function(error, result) {
+          if (error) {
+            logger.log('error', error);
+            return res.status(error.statusCode || (error instanceof contentmanager.errors.ContentPermissionError ? 403 : 500))
+              .json({ success: false, message: error.message, errors: error.errors, incompleteCourseId: error.courseId });
+          }
+          return res.status(201).json({ success: true, newCourseId: String(result.course._id) });
+        });
+      });
+    });
+  }
+});
 
 server.post('/document-import/:tenant/:lightCourseId', function (req, res) {
   var tenantId = req.params.tenant;

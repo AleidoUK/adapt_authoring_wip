@@ -7,6 +7,8 @@ define(function(require) {
   var Backbone = require('backbone');
   var Helpers = require('core/helpers');
   var DocumentExportView = require('modules/editor/global/views/editorDocumentExportView');
+  var AITranslationView = require('modules/editor/global/views/editorAITranslationView');
+  var TranslationManagementView = require('modules/editor/global/views/editorTranslationManagementView');
 
   var SidebarItemView = OriginView.extend({
 
@@ -25,6 +27,8 @@ define(function(require) {
       'click button.editor-common-sidebar-preview-force': 'forcePreviewProject',
       'click button.editor-common-sidebar-export': 'exportProject',
       'click button.editor-common-sidebar-document-export': 'showDocumentExport',
+      'click button.editor-common-sidebar-ai-translate': 'showAITranslation',
+      'click button.editor-common-sidebar-translations': 'showTranslations',
       'click button.editor-common-sidebar-close': 'closeProject',
       'click .editor-common-sidebar-preview-wrapper .dropdown button': 'toggleDropdown'
     },
@@ -51,6 +55,17 @@ define(function(require) {
       this._onWindowClick = this.onWindowClick.bind(this);
       this.$dropdown = this.$('.dropdown');
       $(window).on('click', this._onWindowClick);
+      var self = this, button = this.$('.editor-common-sidebar-ai-translate');
+      if (button.length && Origin.constants && Origin.constants.enableAITranslation === true) {
+        this.aiStatusRequest = $.ajax({
+          url: 'ai-translation/' + encodeURIComponent(Origin.sessionModel.get('tenantId')) + '/clients',
+          type: 'GET', cache: false
+        }).done(function() {
+          if (!self.disposed) button.prop('hidden', false);
+        }).fail(function(response) {
+          if (!self.disposed && [401, 403, 404].indexOf(response.status) === -1) button.prop('hidden', false);
+        });
+      }
     },
 
     setupView: function() {
@@ -163,6 +178,22 @@ define(function(require) {
       });
     },
 
+    showAITranslation: function() {
+      Origin.trigger('modal:open', AITranslationView, {
+        title: Origin.l10n.t('app.aitranslationstart'),
+        model: Origin.editor.data.course,
+        _shouldShowDoneButton: false
+      });
+    },
+
+    showTranslations: function() {
+      Origin.trigger('modal:open', TranslationManagementView, {
+        title: Origin.l10n.t('app.translationmanage'),
+        model: Origin.editor.data.course,
+        _shouldShowDoneButton: false
+      });
+    },
+
     closeProject: function() {
       Origin.router.navigateTo('dashboard');
     },
@@ -177,6 +208,8 @@ define(function(require) {
     },
 
     remove: function() {
+      this.disposed = true;
+      if (this.aiStatusRequest) this.aiStatusRequest.abort();
       $(window).off('click', this._onWindowClick);
       OriginView.prototype.remove.apply(this, arguments);
     }

@@ -15,7 +15,7 @@ function model(data) {
 
 function harness() {
   var source = {
-    course: [{ _id: 'course', title: 'Original', _start: { _startIds: [{ _id: 'page-a' }] },
+    course: [{ _id: 'course', _tenantId: 'tenant', title: 'Original', _start: { _startIds: [{ _id: 'page-a' }] },
       _extensions: { _help: { _navItem: { _customLink: 'page-b' } } } }],
     contentobject: [
       { _id: 'page-b', _parentId: 'menu', _type: 'page', _courseId: 'course' },
@@ -34,10 +34,20 @@ function harness() {
     config: [{ _id: 'config', _courseId: 'course', _extensions: { _custom: { page: 'page-a' } } }],
     courseasset: [{ _id: 'association', _courseId: 'course', _contentTypeId: 'splash', _contentTypeParentId: 'block' }]
   };
-  var h = { source: source, created: {}, events: [], updates: [] };
+  var h = { source: source, created: {}, events: [], updates: [], hooks: [], inventoryCalls: 0, baselines: [] };
   var sequence = 0;
   var db = {
-    retrieve: function(type, query, callback) {
+    conn: { db: { collection: function() { return {}; } } },
+    retrieve: function(type, query, options, callback) {
+      if (typeof options === 'function') callback = options;
+      if (query._id && query._id !== 'course') {
+        return callback(null, copy((h.created[type] || []).filter(function(item) { return item._id === query._id; })));
+      }
+      if (type === 'course') {
+        assert.strictEqual(query._id, 'course');
+        assert.strictEqual(query._tenantId, 'tenant');
+        return callback(null, copy(source.course));
+      }
       assert.strictEqual(query._courseId, 'course');
       callback(null, source[type].map(model));
     },
@@ -58,14 +68,26 @@ function harness() {
     }
   };
   function ContentPlugin() {}
-  ContentPlugin.prototype.retrieve = function(query, callback) {
+  ContentPlugin.prototype.create = function(data, callback) {
+    var course = Object.assign(copy(data), { _id: 'created-course' });
+    h.created.course = [course];
+    callback(null, course);
+  };
+  ContentPlugin.prototype.retrieve = function(query, options, callback) {
     assert.strictEqual(query._id, 'course');
+    if (h.denyRead) return callback(new Error('Read denied'));
     callback(null, source.course.map(model));
+  };
+  ContentPlugin.prototype.destroy = function(search, force, callback) {
+    h.deleted = true;
+    callback(null, { deletedCount: 1 });
   };
   var routes = {};
   var app = {
-    usermanager: { getCurrentUser: function() { return { _id: 'user' }; } },
-    contentmanager: { addContentHook: function() {} },
+    usermanager: { getCurrentUser: function() { return { _id: 'user', tenant: { _id: 'tenant' } }; } },
+    contentmanager: { _contentSchemas: {}, addContentHook: function(action, type, options, callback) {
+      h.hooks.push({ action: action, type: type, callback: callback });
+    } },
     once: function(event, callback) { callback(); },
     emit: function(event) { h.events.push(event); }
   };
@@ -74,6 +96,34 @@ function harness() {
   var mocks = {
     '../../../lib/contentmanager': { ContentPlugin: ContentPlugin, errors: { ContentPermissionError: Error } },
     '../../../lib/database': { getDatabase: function(callback) { callback(null, db); } },
+    '../../../lib/usermanager': app.usermanager,
+    '../../../lib/permissions': {
+      createPolicy: function(id, callback) {
+        callback(h.failPolicy ? new Error('Policy failed') : null, {});
+      },
+      addStatement: function(policy, actions, resource, effect, callback) {
+        callback(h.failStatement ? new Error('Statement failed') : null);
+      },
+      buildResourceString: function() { return 'course-resource'; },
+      hasPermission: function(user, action, resource, callback) { callback(null, h.canCreate !== false); }
+    },
+    '../../../lib/configuration': { getConfig: function() { return 'master'; } },
+    '../../../lib/fullCourseTranslationInventory': { build: async function() {
+      h.inventoryCalls++;
+      return Object.assign({ snapshot: h.inventoryCalls > 1 && h.stale ? 'changed' : 'a'.repeat(64),
+        warnings: h.warnings ? [{ code: 'unmapped' }] : [] }, h.inventory || {});
+    } },
+    '../../../lib/fullCourseTranslationBaseline': {
+      prepare: function(inventory) { return inventory; },
+      save: async function(collection, id, inventory) {
+        h.baselines.push({ id: id, inventory: inventory });
+        if (h.failBaseline) throw new Error('Baseline failed');
+      },
+      remove: async function(collection, id) {
+        h.removedBaseline = id;
+        if (h.failRemoveBaseline) throw new Error('Removal failed');
+      }
+    },
     '../../../lib/rest': { get: function(route, callback) { routes[route] = callback; } },
     '../../../lib/logger': { log: function() {} },
     '../../../': function() { return app; }
@@ -83,6 +133,7 @@ function harness() {
     module: module, exports: module.exports, app: app,
     require: function(name) { return Object.prototype.hasOwnProperty.call(mocks, name) ? mocks[name] : nativeRequire(name); }
   }, { filename: filename });
+  var realCreate = module.exports.prototype.create;
   module.exports.prototype.create = function(data, callback) {
     var course = Object.assign(copy(data), { _id: 'new-course' });
     h.created.course = [course];
@@ -92,6 +143,45 @@ function harness() {
     return new Promise(function(resolve) {
       var res = { json: function(result) { resolve({ result: result, status: this.statusCode }); } };
       routes['/duplicatecourse/:id']({ params: { id: 'course' } }, res);
+    });
+  };
+  h.translate = function() {
+    return new Promise(function(resolve, reject) {
+      new module.exports().createTranslationCopy({ sourceCourseId: 'course', sourceSnapshot: 'a'.repeat(64),
+        targetLanguage: 'fr', direction: 'ltr' }, function(error, result) {
+        if (error) reject(error); else resolve(result);
+      });
+    });
+  };
+  h.importTranslation = function(text) {
+    return new Promise(function(resolve, reject) {
+      new module.exports().importTranslationCopy({ sourceCourseId: 'course', format: 'json', text: text,
+        targetLanguage: 'fr', direction: 'ltr' }, function(error, result) {
+        if (error) reject(error); else resolve(result);
+      });
+    });
+  };
+  h.azureTranslation = function(direction) {
+    return new Promise(function(resolve, reject) {
+      new module.exports().translateWithAzure({ sourceCourseId: 'course', targetLanguage: 'fr',
+        direction: direction || 'ltr', credentials: {} }, function(error, result) {
+        if (error) reject(error); else resolve(result);
+      });
+    });
+  };
+  h.createWithPermissions = function() {
+    return new Promise(function(resolve) {
+      realCreate.call(new module.exports(), { title: 'Test' }, function(error, course) {
+        resolve({ error: error, course: course });
+      });
+    });
+  };
+  h.deleteCourse = function() {
+    return new Promise(function(resolve) {
+      var course = new module.exports();
+      course.hasPermission = function(action, user, tenant, search, callback) { callback(null, true); };
+      course.destroyChildren = function(id, key, callback) { callback(null); };
+      course.destroy({ _id: 'course' }, function(error, result) { resolve({ error: error, result: result }); });
     });
   };
   return h;
@@ -124,6 +214,151 @@ describe('full-course copy page references', function() {
     assert.deepStrictEqual(component._extensions._custom.refs, [pageA._id, pageB._id]);
     assert.strictEqual(h.created.courseasset[0]._contentTypeId, component._id);
     assert.strictEqual(h.created.courseasset[0]._contentTypeParentId, h.created.block[0]._id);
+  });
+
+  describe('full-course translation copy integration', function() {
+    it('validates, translates and checks the source again before copying', async function() {
+      var azure = require('../lib/azureTranslator'), original = azure.translate;
+      var h = harness(), calls = 0;
+      h.inventory = { version: 1, courseId: 'course', sourceLanguage: 'en', fields: [
+        { id: 'title', recordType: 'course', recordId: 'course', location: [], path: ['title'], value: 'Original' }
+      ] };
+      azure.translate = async function(options) {
+        calls++;
+        return options.texts.map(function(text) { return text.replace('Original', 'Traduit'); });
+      };
+      try {
+        h.canCreate = false;
+        await assert.rejects(h.azureTranslation());
+        assert.strictEqual(calls, 0);
+        h.canCreate = true;
+        await assert.rejects(h.azureTranslation('invalid'), /direction/);
+        assert.strictEqual(calls, 0);
+        h.source.course[0]._translation = { status: 'awaiting_review' };
+        await assert.rejects(h.azureTranslation(), /original course/);
+        assert.strictEqual(calls, 0);
+        delete h.source.course[0]._translation;
+        azure.translate = async function() { calls++; throw new Error('Azure unavailable'); };
+        h.inventoryCalls = 0;
+        await assert.rejects(h.azureTranslation(), /Azure unavailable/);
+        assert(!h.created.course);
+        azure.translate = async function(options) {
+          calls++;
+          return options.texts.map(function(text) { return text.replace('Original', 'Traduit'); });
+        };
+        h.stale = true;
+        h.inventoryCalls = 0;
+        await assert.rejects(h.azureTranslation(), /changed/);
+        assert.strictEqual(calls, 2);
+        assert(!h.created.course);
+        h.stale = false;
+        h.inventoryCalls = 0;
+        await h.azureTranslation();
+        assert.strictEqual(h.inventoryCalls, 5);
+        assert.strictEqual(h.baselines[0].id, 'new-course');
+        assert.strictEqual(h.created.course[0].title, 'Traduit');
+        assert.strictEqual(h.created.course[0]._translation.status, 'awaiting_review');
+        assert.strictEqual(h.source.course[0].title, 'Original');
+      } finally {
+        azure.translate = original;
+      }
+    });
+
+    it('validates an import before creating and applies it to the copied records', async function() {
+      var h = harness();
+      h.source.component[0].properties.body = '<a href="#/id/page-a">Read</a>';
+      h.inventory = { version: 1, courseId: 'course', sourceLanguage: 'en', fields: [
+        { id: 'title', recordType: 'course', recordId: 'course', location: [], path: ['title'], value: 'Original' },
+        { id: 'body', recordType: 'component', recordId: 'splash', location: [], path: ['properties', 'body'],
+          value: '<a href="#/id/page-a">Read</a>' }
+      ] };
+      var file = JSON.parse(require('../lib/fullCourseTranslationExport').generate(
+        Object.assign({ warnings: [], snapshot: 'a'.repeat(64) }, h.inventory), 'json'));
+      file.fields[0].target = 'Titre';
+      file.fields[1].target = '<a href="#/id/page-a">Lire</a>';
+      var invalid = copy(file); invalid.fields[0].target = '';
+      await assert.rejects(h.importTranslation(JSON.stringify(invalid)), /blank/);
+      assert(!h.created.course);
+      h.inventoryCalls = 0;
+      await h.importTranslation(JSON.stringify(file));
+      assert.strictEqual(h.inventoryCalls, 4);
+      assert.strictEqual(h.baselines[0].inventory.fields[0].value, 'Original');
+      assert.strictEqual(h.created.course[0].title, 'Titre');
+      assert.strictEqual(h.created.course[0]._translation.status, 'awaiting_review');
+      var newPage = h.created.contentobject.find(function(page) { return page._extensions; });
+      assert.strictEqual(h.created.component[0].properties.body, '<a href="#/id/' + newPage._id + '">Lire</a>');
+      assert.strictEqual(h.source.course[0].title, 'Original');
+    });
+
+    it('authorizes and checks the source inventory before and after creating a linked copy', async function() {
+      var h = harness();
+      var result = await h.translate();
+      assert.strictEqual(h.inventoryCalls, 3);
+      assert.strictEqual(result.course._id, 'new-course');
+      assert.strictEqual(h.created.course[0]._translation.status, 'awaiting_review');
+      assert.strictEqual(h.created.config[0]._defaultLanguage, 'fr');
+      assert.strictEqual(h.created.course[0]._isShared, false);
+    });
+
+    it('fails and cleans up an incomplete copy when its baseline cannot be saved', async function() {
+      var h = harness();
+      h.failBaseline = true;
+      await assert.rejects(h.translate(), /Baseline failed/);
+      assert.strictEqual(h.removedBaseline, 'new-course');
+      assert.strictEqual(h.created.course[0]._translation.status, 'failed');
+    });
+
+    it('removes a translation baseline after course deletion and reports cleanup failures', async function() {
+      var h = harness();
+      h.source.course[0]._translation = { sourceCourseId: 'original' };
+      var result = await h.deleteCourse();
+      assert.ifError(result.error);
+      assert.strictEqual(h.deleted, true);
+      assert.strictEqual(h.removedBaseline, 'course');
+      h = harness();
+      h.source.course[0]._translation = { sourceCourseId: 'original' };
+      h.failRemoveBaseline = true;
+      result = await h.deleteCourse();
+      assert.strictEqual(h.deleted, true);
+      assert.match(result.error.message, /course was deleted.*baseline could not be removed/i);
+      h = harness();
+      await h.deleteCourse();
+      assert.strictEqual(h.removedBaseline, undefined);
+    });
+
+    it('rejects unauthorized and incomplete inventories before writing, and marks stale copies failed', async function() {
+      var h = harness();
+      h.denyRead = true;
+      await assert.rejects(h.translate(), /Read denied/);
+      assert(!h.created.course);
+      h = harness();
+      h.warnings = true;
+      await assert.rejects(h.translate(), /unmapped plugin data/);
+      assert(!h.created.course);
+      h = harness();
+      h.stale = true;
+      await assert.rejects(h.translate(), /changed/);
+      assert.strictEqual(h.created.course[0]._translation.status, 'failed');
+    });
+
+    it('rejects public create and update attempts to set translation metadata', function() {
+      var h = harness();
+      ['create', 'update'].forEach(function(action) {
+        var hook = h.hooks.find(function(item) { return item.action === action && item.type === 'course'; });
+        var data = action === 'create' ? [{ _translation: {} }] : [{ _id: 'course' }, { _translation: {} }];
+        hook.callback(data, function(error) { assert(error); });
+      });
+    });
+
+    it('propagates errors when granting the new course creator access', async function() {
+      for (var option of ['failPolicy', 'failStatement']) {
+        var h = harness();
+        h[option] = true;
+        var result = await h.createWithPermissions();
+        assert(result.error);
+        assert.strictEqual(result.course._id, 'created-course');
+      }
+    });
   });
 
   it('reports remapping and copy failures without reporting success', async function() {

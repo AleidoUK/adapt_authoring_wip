@@ -1,0 +1,58 @@
+<div class="editor-ai-translation">
+  <p>{{t 'app.aitranslationnotice'}}</p>
+  <p>{{t 'app.aitranslationsaved'}}</p>
+  <p>{{t 'app.aitranslationsource'}}: <span class="ai-translation-source-language"></span></p>
+  <p><label for="ai-translation-client">{{t 'app.aitranslationclient'}}</label>
+    <select id="ai-translation-client" class="ai-translation-client"></select>
+  </p>
+  <p><label for="ai-translation-language">{{t 'app.translationtargetlanguage'}}</label>
+    <input id="ai-translation-language" class="ai-translation-language" type="text" placeholder="fr, es, pt-BR">
+  </p>
+  <p><label for="ai-translation-glossary">{{t 'app.aiglossaryselect'}}</label>
+    <select id="ai-translation-glossary" class="ai-translation-glossary"></select>
+    <button class="btn ai-glossary-reload" type="button">{{t 'app.aiglossaryreload'}}</button>
+  </p>
+  <p><label for="ai-translation-direction">{{t 'app.translationdirection'}}</label>
+    <select id="ai-translation-direction" class="ai-translation-direction">
+      <option value="ltr">{{t 'app.translationltr'}}</option>
+      <option value="rtl">{{t 'app.translationrtl'}}</option>
+    </select>
+  </p>
+  <p><label><input class="ai-translation-consent" type="checkbox"> {{t 'app.aitranslationconsent'}}</label></p>
+  <p><button class="btn primary ai-translation-start">{{t 'app.aitranslationstart'}}</button></p>
+  <p><button class="btn primary ai-translation-open" hidden>{{t 'app.translationopencopy'}}</button></p>
+  <p class="ai-job-status" role="status" aria-live="polite" hidden></p>
+  <p><button class="btn ai-job-reload" type="button">{{t 'app.aijobreload'}}</button></p>
+  <div class="ai-job-recovery" hidden>
+    <p>{{t 'app.aijobrecoverywarning'}}</p>
+    <p><label><input class="ai-job-confirm" type="checkbox"> {{t 'app.aijobconfirm'}}</label></p>
+    <p><button class="btn ai-job-recover" type="button">{{t 'app.aijobrecover'}}</button></p>
+  </div>
+  <div class="ai-translation-admin" hidden>
+    <h3>{{t 'app.aitranslationmanage'}}</h3>
+    <p>{{t 'app.aitranslationadminnotice'}}</p>
+    <p><label for="ai-client-name">{{t 'app.aitranslationclient'}}</label>
+      <input id="ai-client-name" class="ai-client-name" type="text" autocomplete="off"></p>
+    <p><label for="ai-client-endpoint">{{t 'app.aitranslationendpoint'}}</label>
+      <input id="ai-client-endpoint" class="ai-client-endpoint" type="url" autocomplete="off"></p>
+    <p><label for="ai-client-region">{{t 'app.aitranslationregion'}}</label>
+      <input id="ai-client-region" class="ai-client-region" type="text" autocomplete="off"></p>
+    <p><label for="ai-client-key">{{t 'app.aitranslationkey'}}</label>
+      <input id="ai-client-key" class="ai-client-key" type="password" autocomplete="new-password"></p>
+    <p><label><input class="ai-client-replace" type="checkbox"> {{t 'app.aitranslationreplace'}}</label></p>
+    <p><button class="btn primary ai-client-save">{{t 'app.aitranslationsave'}}</button></p>
+    <h3>{{t 'app.aiglossarymanage'}}</h3>
+    <p>{{t 'app.aiglossarynotice'}}</p>
+    <p><label for="ai-glossary-name">{{t 'app.aiglossaryname'}}</label>
+      <input id="ai-glossary-name" class="ai-glossary-name" type="text" autocomplete="off"></p>
+    <p><label for="ai-glossary-source">{{t 'app.aiglossarysource'}}</label>
+      <input id="ai-glossary-source" class="ai-glossary-source" type="text" placeholder="en"></p>
+    <p><label for="ai-glossary-target">{{t 'app.aiglossarytarget'}}</label>
+      <input id="ai-glossary-target" class="ai-glossary-target" type="text" placeholder="fr"></p>
+    <p><label for="ai-glossary-url">{{t 'app.aiglossaryurl'}}</label>
+      <input id="ai-glossary-url" class="ai-glossary-url" type="password" autocomplete="new-password"></p>
+    <p><label><input class="ai-glossary-replace" type="checkbox"> {{t 'app.aiglossaryreplace'}}</label></p>
+    <p><button class="btn primary ai-glossary-save">{{t 'app.aiglossarysave'}}</button></p>
+  </div>
+  <p class="ai-translation-status" role="status" aria-live="polite" hidden></p>
+</div>

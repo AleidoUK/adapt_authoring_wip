@@ -72,6 +72,7 @@ function initialize() {
       app.contentmanager.addContentHook('create', '*', { when: 'post' }, auditCreate);
       app.contentmanager.addContentHook('update', '*', { when: 'pre' }, auditCaptureOriginal);
       app.contentmanager.addContentHook('update', '*', { when: 'post' }, auditUpdate);
+      app.contentmanager.addContentHook('update', '*', { when: 'abort' }, auditAbortUpdate);
       app.contentmanager.addContentHook('destroy', '*', { when: 'pre' }, auditDestroy);
     }
 
@@ -157,11 +158,20 @@ function auditCaptureOriginal(data, callback, contentType) {
     if (!err && results && results.length > 0) {
       var original = results[0].toJSON ? results[0].toJSON() : results[0];
       if (original._type !== 'auditlog') {
-        pendingUpdateOriginals[String(search._id)] = original;
+        pendingUpdateOriginals[String(search._id)] = { original: original, search: search };
       }
     }
     callback(null, data);
   });
+}
+
+function auditAbortUpdate(data, callback) {
+  var search = data && data[0];
+  var key = search && String(search._id);
+  if (key && pendingUpdateOriginals[key] && pendingUpdateOriginals[key].search === search) {
+    delete pendingUpdateOriginals[key];
+  }
+  callback(null, data);
 }
 
 function auditUpdate(data, callback, hookContentType) {
@@ -185,7 +195,8 @@ function auditUpdate(data, callback, hookContentType) {
       // some schemas (e.g. config) don't inherit _type, so fall back to the type the hook fired for.
       var contentType = item._type || item.constructor.modelName || hookContentType;
       var key = String(item._id);
-      var original = pendingUpdateOriginals[key];
+      var pending = pendingUpdateOriginals[key];
+      var original = pending && pending.original;
       delete pendingUpdateOriginals[key];
 
       if (!original) {

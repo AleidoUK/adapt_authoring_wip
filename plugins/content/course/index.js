@@ -20,7 +20,11 @@ var contentmanager = require('../../../lib/contentmanager'),
     database = require('../../../lib/database'),
     helpers = require('../../../lib/helpers'),
     wordcount = require('../../../lib/lightcoursewordcount'),
-    pageReferences = require('./pageReferences'),
+    fullCourseCopy = require('../../../lib/fullCourseCopy'),
+    translationInventory = require('../../../lib/fullCourseTranslationInventory'),
+    translationImport = require('../../../lib/fullCourseTranslationImport'),
+    translationBaseline = require('../../../lib/fullCourseTranslationBaseline'),
+    azureCourseTranslation = require('../../../lib/azureCourseTranslation'),
     usermanager = require('../../../lib/usermanager');
 
 
@@ -80,6 +84,15 @@ function initialize () {
   var self = this;
   var app = origin();
   app.once('serverStarted', function(server) {
+    ['create', 'update'].forEach(function(action) {
+      app.contentmanager.addContentHook(action, 'course', { when: 'pre' }, function(data, next) {
+        var value = action === 'create' ? data[0] : data[1];
+        if (value && Object.prototype.hasOwnProperty.call(value, '_translation')) {
+          return next(new Error('Translation metadata can only be changed by the translation service.'));
+        }
+        next(null, data);
+      });
+    });
     // force search to use only courses created by current user
     rest.get('/my/course', (req, res, next) => doQuery(req, res, [{ createdBy: req.user._id }], next));
     // Only return courses which have been shared
@@ -348,12 +361,14 @@ CourseContent.prototype.create = function (data, next) {
     permissions.createPolicy(user._id, function (err, policy) {
       if (err) {
         logger.log('error', 'there was an error granting editing permissions', err);
+        return next(err, doc);
       }
 
       var resource = permissions.buildResourceString(tenantId, '/api/content/course/' + doc._id);
       permissions.addStatement(policy, ['create', 'read', 'update', 'delete'], resource, 'allow', function (err) {
         if (err) {
           logger.log('error', 'there was an error granting editing permissions', err);
+          return next(err, doc);
         }
         return next(null, doc);
       });
@@ -380,7 +395,7 @@ CourseContent.prototype.destroy = function (search, force, next) {
       return next(new ContentPermissionError());
     }
     // to cascade deletes, we need the _id, which may not be in the search param
-    self.retrieve(search, function (error, docs) {
+    self.retrieve(search, {}, function (error, docs) {
       if (error) {
         return next(error);
       }
@@ -397,7 +412,21 @@ CourseContent.prototype.destroy = function (search, force, next) {
         async.eachSeries(docs, function(doc, cb) {
           self.destroyChildren(doc._id, '_courseId', cb);
         }, function (err) {
-          ContentPlugin.prototype.destroy.call(self, search, true, next);
+          ContentPlugin.prototype.destroy.call(self, search, true, function(error, result) {
+            if (error) return next(error);
+            var translations = docs.filter(function(doc) { return doc._translation; });
+            if (!translations.length) return next(null, result);
+            database.getDatabase(function(error, db) {
+              if (error || !db.conn || !db.conn.db) {
+                return next(new Error('The course was deleted, but its translation baseline could not be removed.'));
+              }
+              Promise.all(translations.map(function(doc) {
+                return translationBaseline.remove(db.conn.db.collection('course_translation_baselines'), doc._id);
+              })).then(function() { next(null, result); }, function() {
+                next(new Error('The course was deleted, but its translation baseline could not be removed.'));
+              });
+            }, tenantId);
+          });
         });
       });
     });
@@ -410,231 +439,129 @@ CourseContent.prototype.destroy = function (search, force, next) {
  * @param {callback} cb
  */
 function duplicate (data, cb) {
-  var self = this;
-  var user = app.usermanager.getCurrentUser();
+  var plugin = new CourseContent();
+  var user = usermanager.getCurrentUser();
+  if (!data || !data._id || !user) return cb(new Error('A source course and authenticated user are required.'));
+  plugin.retrieve({ _id: data._id }, {}, function(error, docs) {
+    if (error) return cb(error);
+    if (!docs || docs.length !== 1) return cb(new Error('The source course was not found.'));
+    database.getDatabase(function(error, db) {
+      if (error) return cb(error);
+      fullCourseCopy.copy({
+        source: docs[0], db: db, user: user,
+        createCourse: plugin.create.bind(plugin)
+      }).then(function(result) { cb(null, result.course); }, cb);
+    });
+  });
+}
 
-  if (!data) {
-    return cb(null);
+CourseContent.prototype.createTranslationCopy = function(options, cb) {
+  var plugin = this;
+  var user = usermanager.getCurrentUser();
+  var sourceSnapshot = options && options.sourceSnapshot;
+  if (!options || !options.sourceCourseId || !user || !user._id || !user.tenant || !user.tenant._id) {
+    return cb(new Error('An authenticated user and source course are required.'));
   }
-
-  // Duplicate item
-  CourseContent.prototype.retrieve({_id: data._id}, function (error, docs) {
-    if (error) {
-      return cb(error);
-    }
-    if (docs && docs.length) {
-      var doc = docs[0].toObject();
-      var oldCourseId = doc._id;
-
-      delete doc._id;
-
-      // As this is a new course, no preview is yet available
-      doc._hasPreview = false;
-
-      // New course name
-      doc.title = 'Copy of ' + doc.title;
-
-      // Set the current user's ID as the creator
-      doc.createdBy = user._id;
-
-      CourseContent.prototype.create(doc, function (error, newCourse) {
-        if (error) {
-          logger.log('error', error);
-          return cb(error);
-        }
-
-        var newCourseId = newCourse._id;
-        var parentIdMap = Object.create(null);
-        var pageIdMap = Object.create(null);
-        var copiedContent = [{ type: 'course', id: newCourseId, data: doc }];
-        parentIdMap[oldCourseId] = newCourseId;
-
-        database.getDatabase(function (error, db) {
-          if (error) {
-            logger.log('error', error);
-            return cb(error);
+  plugin.retrieve({ _id: options.sourceCourseId }, {}, function(error, docs) {
+    if (error) return cb(error);
+    if (!docs || docs.length !== 1) return cb(new Error('The source course was not found.'));
+    database.getDatabase(function(error, db) {
+      if (error) return cb(error);
+      database.getDatabase(function(error, schemaDb) {
+        if (error) return cb(error);
+        async function currentInventory() {
+          var courses = await new Promise(function(resolve, reject) {
+            db.retrieve('course', { _id: options.sourceCourseId, _tenantId: user.tenant._id },
+              { jsonOnly: true }, function(error, records) {
+                if (error) reject(error); else resolve(records);
+              });
+          });
+          if (!courses || courses.length !== 1) throw new Error('The source course was not found in your tenant.');
+          var inventory = await translationInventory.build(courses[0], db, schemaDb, origin().contentmanager._contentSchemas);
+          if (inventory.warnings.length) {
+            var schemaError = new Error('The source has unmapped plugin data; review its schemas before translation.');
+            schemaError.statusCode = 422;
+            throw schemaError;
           }
-
-          async.eachSeries(['contentobject', 'article', 'block', 'component', 'config'], function (contenttype, nextContentType) {
-            db.retrieve(contenttype, {_courseId: oldCourseId}, function (error, items) {
-              if (error) {
-                logger.log('error', error);
-                return nextContentType(error);
-              }
-
-              if (contenttype == 'contentobject') {
-                items = sortContentObjects(items);
-              }
-
-              async.eachSeries(items, function (item, next) {
-                var contentData = item.toObject();
-                var oldId = contentData._id;
-                var oldParentId = contentData._parentId;
-
-                delete contentData._id;
-                contentData._courseId = newCourseId;
-                contentData._parentId = parentIdMap[oldParentId];
-
-                if(oldParentId && !contentData._parentId) {
-                  return next(new Error(`Cannot copy ${contenttype} '${oldId}', cannot find parent object with ID '${oldParentId}'`));
-                }
-                return db.create(contenttype, contentData, function (error, newContent) {
-                  if (error) {
-                    logger.log('error', error);
-                    return next(error);
-                  }
-                  parentIdMap[oldId] = newContent._id;
-                  if (contenttype === 'contentobject') pageIdMap[String(oldId)] = newContent._id;
-                  copiedContent.push({ type: contenttype, id: newContent._id, data: contentData });
-                  next();
-                });
-
-              }, function (error) {
-                if (error) {
-                  logger.log('error', error);
-                  return nextContentType(error);
-                }
-
-                nextContentType(null);
-              });
-            });
-          }, function (error) {
-            if (error) {
-              logger.log('error', error);
-              return cb(error, newCourse);
-            }
-            async.eachSeries(copiedContent, function(record, next) {
-              var updates = pageReferences.changes(record.data, pageIdMap);
-              if (!Object.keys(updates).length) return next();
-              db.update(record.type, { _id: record.id }, updates, function(error, updated) {
-                if (error) return next(error);
-                if (!updated) return next(new Error('Could not update copied ' + record.type + ' page references.'));
-                next();
-              });
-            }, function(error) {
-              if (error) {
-                logger.log('error', error);
-                return cb(error, newCourse);
-              }
-              db.retrieve('courseasset', {_courseId: oldCourseId}, function(error, items) {
-                if (error) {
-                  logger.log('error', error);
-                  cb(error, newCourse);
-                } else {
-                  async.eachSeries(items, function(item, next) {
-                    // For each course asset, before inserting the new document
-                    // the _courseId, _contentTypeId and _contentTypeParentId must be changed
-                    if (parentIdMap[item._contentTypeParentId]) {
-                      var courseAsset = item.toObject();
-                      delete courseAsset._id;
-
-                      courseAsset._courseId = newCourseId;
-                      courseAsset._contentTypeId = parentIdMap[item._contentTypeId];
-                      courseAsset._contentTypeParentId = parentIdMap[item._contentTypeParentId];
-
-                      return db.create('courseasset', courseAsset, function (error, newCourseAsset) {
-                        if (error) {
-                          logger.log('error', error);
-                          return next(error);
-                        } else {
-                          next();
-                        }
-                      });
-                    } else {
-                      next();
-                    }
-
-                  }, function(error) {
-                    if (error) {
-                      logger.log('error', error);
-                      cb(error);
-                    } else {
-                      cb(null, newCourse);
+          if (sourceSnapshot === undefined && options.captureSourceSnapshot) sourceSnapshot = inventory.snapshot;
+          if (inventory.snapshot !== sourceSnapshot) {
+            var staleError = new Error('The source course or its schemas have changed. Export a new translation file.');
+            staleError.statusCode = 409;
+            throw staleError;
+          }
+          return { course: courses[0], inventory: inventory };
+        }
+        currentInventory().then(function(current) {
+          if (options.captureSourceSnapshot) {
+            fullCourseCopy.validateTranslation(current.course, { sourceSnapshot: sourceSnapshot,
+              targetLanguage: options.targetLanguage, direction: options.direction, verifySource: currentInventory });
+          }
+          if (!db.conn || !db.conn.db) throw new Error('The translation baseline database is unavailable.');
+          var baseline = translationBaseline.prepare(current.inventory);
+          var baselines = db.conn.db.collection('course_translation_baselines');
+          return Promise.resolve(options.prepareInventory ? options.prepareInventory(current.inventory) : null)
+            .then(function(translations) {
+              return (options.captureSourceSnapshot ? currentInventory() : Promise.resolve(current)).then(function(latest) {
+                return Promise.resolve(options.onProgress && options.onProgress('copying', 0, 0)).then(function() {
+                  return fullCourseCopy.copy({
+                    source: latest.course, db: db, user: user, createCourse: plugin.create.bind(plugin),
+                    translation: {
+                      targetLanguage: options.targetLanguage, direction: options.direction,
+                      sourceSnapshot: sourceSnapshot, verifySource: currentInventory,
+                      onCreated: options.onCreated,
+                      saveBaseline: function(copyId) { return translationBaseline.save(baselines, copyId, baseline); },
+                      removeBaseline: function(copyId) { return translationBaseline.remove(baselines, copyId); },
+                      apply: translations && function(mapping, pageIds) {
+                        return translationImport.apply(db, translations, mapping, pageIds);
+                      }
                     }
                   });
-                }
+                });
               });
             });
-          }); // end async.eachSeries()
+        }).then(function(result) { cb(null, result); }, cb);
+      }, configuration.getConfig('dbName'));
+    }, user.tenant._id);
+  });
+};
+
+CourseContent.prototype.translateWithAzure = function(options, cb) {
+  var plugin = this, user = usermanager.getCurrentUser();
+  if (!options || !options.sourceCourseId || !user || !user._id || !user.tenant || !user.tenant._id) {
+    return cb(new Error('An authenticated user and source course are required.'));
+  }
+  plugin.hasPermission('create', user._id, user.tenant._id, {}, function(error, allowed) {
+    if (error) return cb(error);
+    if (!allowed) return cb(new ContentPermissionError());
+    plugin.createTranslationCopy({
+      sourceCourseId: options.sourceCourseId, captureSourceSnapshot: true,
+      targetLanguage: options.targetLanguage, direction: options.direction,
+      onProgress: options.onProgress, onCreated: options.onCreated,
+      prepareInventory: async function(inventory) {
+        var translated = await azureCourseTranslation.translate(inventory, {
+          credentials: options.credentials, targetLanguage: options.targetLanguage, glossary: options.glossary,
+          onProgress: options.onProgress
         });
-      });
-    }
+        return translationImport.validate(translated, inventory);
+      }
+    }, cb);
   });
 };
 
-/**
- * Sort contentObjects into correct creation order.
- * (Parent Menus must be created before child Menus/Pages)
- * @param {array} data
- * @param {callback} cb
- */
-function sortContentObjects(data) {
-  var flat = {},
-      root = [],
-      list = [],
-      counter = 0;
-
-  // Flatten the data
-  for (var i = 0; i < data.length; i++) {
-    var key = data[i].get('_id');
-
-    flat[key] = {
-      _id: data[i].get('_id'),
-      _parentId: data[i].get('_parentId'),
-      children: []
-    };
+CourseContent.prototype.importTranslationCopy = function(options, cb) {
+  var imported;
+  try {
+    imported = translationImport.parse(options.format, options.text);
+    if (!imported || typeof imported.snapshot !== 'string') throw new Error('The translation file has no source snapshot.');
+  } catch (error) {
+    if (!error.statusCode) error.statusCode = 422;
+    return cb(error);
   }
-
-  // Populate any 'children' container arrays
-  for (var i in flat) {
-    var parentkey = flat[i]._parentId;
-
-    if (flat[parentkey]) {
-      flat[parentkey].children.push(flat[i]);
-    }
-  }
-
-  // Find the root nodes (no parent found) and create the hierarchy tree from them
-  for (var i in flat) {
-    var parentkey = flat[i]._parentId;
-
-    if (!flat[parentkey]) {
-      root.push(flat[i]);
-    }
-  }
-
-  for (var i in root) {
-    appendToItems(list, root[i], counter);
-  }
-
-  for (var i = 0; i < data.length; i++) {
-    data[i]._createOrder = list[data[i].get('_id')]._createOrder;
-  }
-
-  // Sort items according to creation order
-  data.sort(function(a, b){
-    return a._createOrder-b._createOrder;
-  });
-
-  return data;
-};
-
-/**
- * Recursive append item to list (and set creation order)
- * @param {array} list
- * @param {object} item
- * @param {int} counter
- */
-function appendToItems (list, item, counter) {
-  counter++;
-  item._createOrder = counter;
-  list[item._id] = item;
-
-  if (item.children) {
-    for (var i in item.children) {
-      appendToItems(list, item.children[i], counter);
-    }
-  }
+  this.createTranslationCopy({
+    sourceCourseId: options.sourceCourseId, sourceSnapshot: imported.snapshot,
+    targetLanguage: options.targetLanguage, direction: options.direction,
+    prepareInventory: function(inventory) { return translationImport.validate(imported, inventory); }
+  }, cb);
 };
 
 // setup course
