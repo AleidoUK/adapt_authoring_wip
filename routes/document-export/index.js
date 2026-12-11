@@ -40,6 +40,10 @@ server.get('/document-export/:tenant/:id/content-preview', function(req, res) {
   exportFullCourse(req, res, true);
 });
 
+server.get('/document-export/:tenant/:id/audio-script.docx', function(req, res) {
+  exportFullCourse(req, res, false, true);
+});
+
 function validReadOptions(query) {
   return (query.format === undefined || ['json', 'docx'].includes(query.format)) &&
     ['images', 'screenshots', 'ideas'].every(function(option) {
@@ -47,7 +51,7 @@ function validReadOptions(query) {
     });
 }
 
-function exportFullCourse(req, res, read) {
+function exportFullCourse(req, res, read, audio) {
   var tenantId = req.params.tenant, id = req.params.id, user = usermanager.getCurrentUser();
   var query = req.query || {};
   var format = query.format === 'docx' ? 'docx' : 'json';
@@ -75,16 +79,17 @@ function exportFullCourse(req, res, read) {
             if (!allowed) return res.status(403).json({ success: false, message: 'You are not permitted to do that' });
             database.getDatabase(function(error, schemaDb) {
               if (error) return handleError(res, 500, error);
-              var generate = read ? format === 'docx' ? storyboard.generateReadDocx : storyboard.generateRead : storyboard.generate;
+              var generate = audio ? storyboard.generateAudioScriptDocx :
+                read ? format === 'docx' ? storyboard.generateReadDocx : storyboard.generateRead : storyboard.generate;
               generate(course, db, schemaDb, origin().contentmanager._contentSchemas, function(error, output) {
-                if (error) return handleError(res, 500, error);
+                if (error) return handleError(res, error.statusCode === 400 ? 400 : 500, error);
                 if (read && format === 'json') {
                   res.setHeader('Cache-Control', 'no-store');
                   return res.json(output);
                 }
                 var filename = (course.tags || []).map(function(tag) { return tag.title || ''; }).filter(Boolean)
                   .concat(course.title || 'course').join('_').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '-').trim() +
-                    (read ? '_content-preview.docx' : '_storyboard.docx');
+                    (audio ? '_audio-script.docx' : read ? '_content-preview.docx' : '_storyboard.docx');
                 sendWord(res, output, filename);
               }, { images: query.images === 'true' });
             }, configuration.getConfig('dbName'));

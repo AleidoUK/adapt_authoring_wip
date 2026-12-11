@@ -225,8 +225,8 @@ Content preview, close it and reload the editor before exporting.
 
 ### Full courses
 
-Full-course editors have a **Content Preview** sidebar button directly beneath
-**Export storyboard**. It opens the same overlay, with images shown by default,
+In full-course editors, select **Export document** below **Export source**, then
+choose **Content preview**. It opens the same overlay, with images shown by default,
 component-type captions, content-only Word export
 and Print / PDF. Page, article, block, component and item headings retain their
 hierarchy; learner-facing text and enabled glossary, resources and help are
@@ -237,6 +237,8 @@ Screenshot and item-idea controls are available only in the light-course preview
 The full-course preview reads saved content across the whole course, not just
 the current page. Save any open editing forms before opening it. Neither this
 preview nor its Word export changes course data or supports Word import.
+The **Export document** overlay also offers **Export storyboard** and, when the
+Audio extension is enabled for the course, **Audio Script** as a Word download.
 
 ## Component comments
 

@@ -20,6 +20,7 @@ var contentmanager = require('../../../lib/contentmanager'),
     database = require('../../../lib/database'),
     helpers = require('../../../lib/helpers'),
     wordcount = require('../../../lib/lightcoursewordcount'),
+    pageReferences = require('./pageReferences'),
     usermanager = require('../../../lib/usermanager');
 
 
@@ -443,7 +444,10 @@ function duplicate (data, cb) {
         }
 
         var newCourseId = newCourse._id;
-        var parentIdMap = [];
+        var parentIdMap = Object.create(null);
+        var pageIdMap = Object.create(null);
+        var copiedContent = [{ type: 'course', id: newCourseId, data: doc }];
+        parentIdMap[oldCourseId] = newCourseId;
 
         database.getDatabase(function (error, db) {
           if (error) {
@@ -456,10 +460,6 @@ function duplicate (data, cb) {
               if (error) {
                 logger.log('error', error);
                 return nextContentType(error);
-              }
-
-              if (!parentIdMap.length) {
-                parentIdMap[oldCourseId] = newCourseId;
               }
 
               if (contenttype == 'contentobject') {
@@ -476,8 +476,7 @@ function duplicate (data, cb) {
                 contentData._parentId = parentIdMap[oldParentId];
 
                 if(oldParentId && !contentData._parentId) {
-                  logger.log('warn', `Cannot copy ${contenttype} '${oldId}', cannot find parent object with ID '${oldParentId}'`);
-                  return next();
+                  return next(new Error(`Cannot copy ${contenttype} '${oldId}', cannot find parent object with ID '${oldParentId}'`));
                 }
                 return db.create(contenttype, contentData, function (error, newContent) {
                   if (error) {
@@ -485,13 +484,15 @@ function duplicate (data, cb) {
                     return next(error);
                   }
                   parentIdMap[oldId] = newContent._id;
+                  if (contenttype === 'contentobject') pageIdMap[String(oldId)] = newContent._id;
+                  copiedContent.push({ type: contenttype, id: newContent._id, data: contentData });
                   next();
                 });
 
               }, function (error) {
                 if (error) {
                   logger.log('error', error);
-                  return cb(error);
+                  return nextContentType(error);
                 }
 
                 nextContentType(null);
@@ -500,9 +501,21 @@ function duplicate (data, cb) {
           }, function (error) {
             if (error) {
               logger.log('error', error);
-              cb(error, newCourse);
-            } else {
-              // Assuming there are no errors the assets must set the course assets
+              return cb(error, newCourse);
+            }
+            async.eachSeries(copiedContent, function(record, next) {
+              var updates = pageReferences.changes(record.data, pageIdMap);
+              if (!Object.keys(updates).length) return next();
+              db.update(record.type, { _id: record.id }, updates, function(error, updated) {
+                if (error) return next(error);
+                if (!updated) return next(new Error('Could not update copied ' + record.type + ' page references.'));
+                next();
+              });
+            }, function(error) {
+              if (error) {
+                logger.log('error', error);
+                return cb(error, newCourse);
+              }
               db.retrieve('courseasset', {_courseId: oldCourseId}, function(error, items) {
                 if (error) {
                   logger.log('error', error);
@@ -541,7 +554,7 @@ function duplicate (data, cb) {
                   });
                 }
               });
-            }
+            });
           }); // end async.eachSeries()
         });
       });

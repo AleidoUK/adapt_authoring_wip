@@ -6,8 +6,8 @@ Part of the [Light Course Editor implementation plan](LIGHT_COURSE_IMPLEMENTATIO
 
 ### Full-course storyboard export
 
-Full courses also have an **Export storyboard** sidebar button directly below
-**Export source**. This downloads an export-only Word document using the same
+Full courses have an **Export document** sidebar button directly below
+**Export source**. Choose **Export storyboard** in its overlay to download an export-only Word document using the same
 Calibri/Aleido-green review layout. A read-only total word count appears directly
 under the course title. It totals exported course/page text, enabled Resources
 and Glossary information/items, and component content; headings are not counted
@@ -45,6 +45,10 @@ Content/assets are read from the user's tenant; installed plugin schemas come
 from the master schema database. Export does not modify the course, create a
 light-course export record, or include the light-course import mapping. There is
 no storyboard import option; the existing source ZIP export is unchanged.
+The overlay also offers Content preview and, when the Audio extension is enabled,
+an Audio Script Word export of component and item transcripts. The audio endpoint
+is `GET /document-export/:tenant/:courseId/audio-script.docx`; it checks the same
+course permissions and rejects requests when the extension is disabled.
 
 Rich-text editors retain their CKEditor-generated instance IDs. The shared field
 registry uses those IDs without replacing them, so CKEditor can remove each

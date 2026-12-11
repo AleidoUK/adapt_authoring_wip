@@ -1051,6 +1051,10 @@ function routeHarness() {
       h.generated++; h.options = options;
       assert.strictEqual(actualDb, db); assert.strictEqual(actualSchemaDb, schemaDb);
       callback(h.generateError, Buffer.from('content-only'));
+    }, generateAudioScriptDocx: function(course, actualDb, actualSchemaDb, schemas, callback) {
+      h.generated++;
+      assert.strictEqual(actualDb, db); assert.strictEqual(actualSchemaDb, schemaDb);
+      callback(h.generateError, Buffer.from('audio-script'));
     } },
     '../../': function() { return { contentmanager: {
       _contentSchemas: {}, getContentPlugin: function(type, callback) {
@@ -1068,7 +1072,7 @@ function routeHarness() {
         send: function(output) { resolve({ status: this.code, output: output, headers: this.headers }); },
         json: function(body) { resolve({ status: this.code, body: body, headers: this.headers }); }
       };
-      h.routes['/document-export/:tenant/:id/' + (preview ? 'content-preview' : 'storyboard.docx')]({
+      h.routes['/document-export/:tenant/:id/' + (preview === 'audio' ? 'audio-script.docx' : preview ? 'content-preview' : 'storyboard.docx')]({
         params: { tenant: tenant || 'tenant', id: 'course' }, query: query || {}
       }, res);
     });
@@ -1142,79 +1146,109 @@ describe('full-course content preview route', function() {
   });
 });
 
-describe('full-course storyboard sidebar (isolated)', function() {
-  it('places Content Preview beneath Export storyboard and opens the shared overlay for the full course', function() {
+describe('full-course audio script', function() {
+  it('exports component and item transcripts with correct word counts and rejects disabled audio', async function() {
+    var h = fixture();
+    function audio() {
+      return new Promise(function(resolve, reject) {
+        storyboard.generateAudioScriptDocx(h.course, h.db, h.schemaDb, h.schemas, function(error, result) {
+          if (error) reject(error); else resolve(result);
+        });
+      });
+    }
+    await assert.rejects(audio(), /audio extension is not enabled/);
+    h.records.config[0]._enabledExtensions.audio = { targetAttribute: '_audio' };
+    h.records.component[1]._extensions._audio = {
+      transcript: '<p>Hello there</p>',
+      _componentItems: { _items: [{ transcript: '<p>Item narration here</p>' }] }
+    };
+    var zip = await unzipper.Open.buffer(await audio());
+    var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString();
+    assert(xml.includes('Hello there'));
+    assert(xml.includes('Item narration here'));
+    assert(xml.includes('Item title'));
+    assert(xml.includes('Total word count: 5'));
+    assert(!xml.includes('Left body'));
+  });
+
+  it('uses full-course permissions and reports disabled audio on the audio route', async function() {
+    var h = routeHarness(), result = await h.request('tenant', {}, 'audio');
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.output.toString(), 'audio-script');
+    assert(result.headers['Content-Disposition'].includes('Training_E-bikes_audio-script.docx'));
+    h.courseAllowed = false;
+    assert.strictEqual((await h.request('tenant', {}, 'audio')).status, 403);
+    h.courseAllowed = true;
+    h.generateError = Object.assign(new Error('Audio disabled'), { statusCode: 400 });
+    result = await h.request('tenant', {}, 'audio');
+    assert.strictEqual(result.status, 400);
+    assert.strictEqual(result.body.message, 'Audio disabled');
+  });
+});
+
+describe('full-course document export overlay (isolated)', function() {
+  it('opens the document overlay beneath source export', function() {
     var template = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/partials/part_editorCommon.hbs'), 'utf8');
-    assert(template.indexOf('editor-common-sidebar-content-preview') > template.indexOf('editor-common-sidebar-storyboard'));
-    assert(template.indexOf('editor-common-sidebar-content-preview') < template.indexOf('class="separator"'));
-    assert(template.includes("app.contentpreview"));
+    assert(template.indexOf('editor-common-sidebar-document-export') > template.indexOf('editor-common-sidebar-export'));
+    assert(template.indexOf('editor-common-sidebar-document-export') < template.indexOf('class="separator"'));
+    assert(!template.includes('editor-common-sidebar-storyboard'));
     var opened, modalView = {}, course = new Backbone.Model({ _id: 'course' });
     var proto = load('frontend/src/modules/sidebar/views/sidebarItemView.js', {
       'core/origin': {
-        editor: { data: { course: course } }, sessionModel: { get: function() { return 'tenant'; } },
+        editor: { data: { course: course } },
         l10n: { t: function(key) { return key; } },
         trigger: function(event, view, options) { opened = { event: event, view: view, options: options }; }
       },
       'core/views/originView': { extend: function(proto) { return proto; } },
       './sidebarFieldsetFilterView': {}, backbone: {}, 'core/helpers': {},
-      'modules/lightCourseEditor/views/lightCourseReadView': modalView
+      'modules/editor/global/views/editorDocumentExportView': modalView
     });
-    proto[proto.events['click button.editor-common-sidebar-content-preview']]();
+    proto[proto.events['click button.editor-common-sidebar-document-export']]();
     assert.strictEqual(opened.event, 'modal:open');
     assert.strictEqual(opened.view, modalView);
     assert.strictEqual(opened.options.model, course);
-    assert.strictEqual(opened.options.sourceUrl, 'document-export/tenant/course/content-preview');
     assert.strictEqual(opened.options._shouldShowDoneButton, false);
-    var prepared = false;
-    opened.options.prepare(function() { prepared = true; });
-    assert(prepared);
   });
 
-  it('places the translated export-only button immediately after source export and wires its sidebar event', function() {
-    var template = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/partials/part_editorCommon.hbs'), 'utf8');
-    assert(template.indexOf('editor-common-sidebar-storyboard') > template.indexOf('editor-common-sidebar-export'));
-    assert(template.indexOf('editor-common-sidebar-storyboard') < template.indexOf('class="separator"'));
-    assert(template.includes("app.exportstoryboard"));
-    var event;
-    var proto = load('frontend/src/modules/sidebar/views/sidebarItemView.js', {
-      'core/origin': { trigger: function(name) { event = name; } },
-      'core/views/originView': { extend: function(proto) { return proto; } },
-      './sidebarFieldsetFilterView': {}, backbone: {}, 'core/helpers': {},
-      'modules/lightCourseEditor/views/lightCourseReadView': {}
-    });
-    proto[proto.events['click button.editor-common-sidebar-storyboard']]();
-    assert.strictEqual(event, 'editorCommon:storyboard');
-  });
-  it('prevents duplicate downloads, restores the button on failure and aborts when leaving the editor', function() {
-    var options, calls = 0, aborted = 0, alerts = [], removed = false;
+  it('gates audio, opens the preview and safely handles downloads and errors', function() {
+    var options, calls = 0, aborted = 0, removed = false, events = [];
     var elements = {};
-    function $(selector) {
+    function element(selector) {
       return elements[selector] || (elements[selector] = {
-        prop: function(key, value) { this[key] = value; return this; }, addClass: function() { return this; }, removeClass: function() { return this; }
+        prop: function(key, value) { this[key] = value; return this; },
+        text: function(value) { this.value = value; return this; }
       });
     }
     var course = new Backbone.Model({ _id: 'course', title: 'E-bikes' });
-    var proto = load('frontend/src/modules/editor/global/views/editorView.js', {
-      backbone: Backbone, 'core/origin': { editor: { data: { course: course } }, sessionModel: { get: function() { return 'tenant'; } },
-        l10n: { t: function(key) { return key; } }, Notify: { alert: function(alert) { alerts.push(alert); } } },
-      'core/helpers': {}, './editorOriginView': { extend: function(proto) { return proto; }, prototype: { remove: function() { removed = true; } } },
-      '../../contentObject/views/editorMenuView': {}, '../../contentObject/views/editorPageView': {},
-      'core/models/contentObjectModel': {}, 'core/models/articleModel': {}, 'core/models/blockModel': {}, 'core/models/componentModel': {},
+    var config = new Backbone.Model({ _enabledExtensions: {} }), previewView = {};
+    var proto = load('frontend/src/modules/editor/global/views/editorDocumentExportView.js', {
+      'core/origin': { editor: { data: { config: config } }, sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function() { events.push(Array.from(arguments)); } },
+      'core/views/originView': { extend: function(proto) { return proto; }, prototype: { remove: function() { removed = true; } } },
+      'modules/lightCourseEditor/views/lightCourseReadView': previewView,
       'modules/lightCourseEditor/wordExport': function(model, actual) {
         calls++; assert.strictEqual(model, course); options = actual; return { abort: function() { aborted++; } };
       }
-    }, { $: $ });
+    });
     var view = Object.create(proto);
+    view.model = course; view.$ = element; view.setViewToReady = function() {};
+    view.postRender(); assert.strictEqual(element('.editor-document-audio-section').hidden, true);
+    config.set('_enabledExtensions', { audio: { targetAttribute: '_audio' } });
+    view.postRender(); assert.strictEqual(element('.editor-document-audio-section').hidden, false);
     view.exportStoryboard(); view.exportStoryboard();
     assert.strictEqual(calls, 1);
     assert.strictEqual(options.url, 'document-export/tenant/course/storyboard.docx');
-    assert.strictEqual(options.filename, 'E-bikes_storyboard.docx');
-    assert.strictEqual(elements['.editor-common-sidebar-storyboard'].disabled, true);
+    assert.strictEqual(element('button').disabled, true);
     options.error({ responseJSON: { message: 'Export failed' } });
-    assert.strictEqual(alerts[0].text, 'Export failed');
-    assert.strictEqual(elements['.editor-common-sidebar-storyboard'].disabled, false);
-    view.exportStoryboard(); options.success(); assert.strictEqual(view.storyboardPending, false);
-    view.exportStoryboard(); view.remove();
+    assert.strictEqual(element('.editor-document-status').value, 'Export failed');
+    assert.strictEqual(element('button').disabled, false);
+    view.showContentPreview();
+    assert.strictEqual(events[0][0], 'modal:onCancel');
+    assert.strictEqual(events[1][1], previewView);
+    assert.strictEqual(events[1][2].sourceUrl, 'document-export/tenant/course/content-preview');
+    view.exportAudio(); assert.strictEqual(options.url, 'document-export/tenant/course/audio-script.docx');
+    options.success(); assert.strictEqual(view.busy, false);
+    view.exportAudio(); view.remove();
     assert.strictEqual(aborted, 1); assert.strictEqual(removed, true); assert.strictEqual(options.isDisposed(), true);
   });
 });

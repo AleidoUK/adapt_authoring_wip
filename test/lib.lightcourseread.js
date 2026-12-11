@@ -719,6 +719,15 @@ describe('Read overlay lifecycle and controls', function() {
     assert.strictEqual(frame.removed, true);
   });
 
+  it('uses the built Walkgrove logo asset in the printable footer', function() {
+    var handlebars = Handlebars.create();
+    var render = handlebars.compile(fs.readFileSync(path.join(__dirname,
+      '../frontend/src/modules/lightCourseEditor/templates/lightCourseReadContent.hbs'), 'utf8'));
+    var html = render({ footerData: {}, entries: [] });
+    assert(html.includes('src="css/assets/walkgrove-logo-primary.svg"'));
+    assert(fs.existsSync(path.join(__dirname, '../frontend/src/core/assets/walkgrove-logo-primary.svg')));
+  });
+
   it('aborts requests and ignores responses or save callbacks after closing', function() {
     var state = readUI(); state.view.remove(); state.prepared();
     assert.strictEqual(state.requests.length, 0);
