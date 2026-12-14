@@ -1147,6 +1147,15 @@ describe('full-course translation export route', function() {
     assert(result.body.message.includes('unmapped'));
     assert(result.body.message.includes('missing'));
   });
+
+  it('downloads an importable Word translation with the correct content type', async function() {
+    var h = routeHarness(), result = await h.request('tenant', { format: 'docx' }, 'translation');
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.headers['Content-Type'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    assert(result.headers['Content-Disposition'].includes('_translation.docx'));
+    var parsed = await require('../lib/fullCourseTranslationWord').parse(result.output);
+    assert.strictEqual(parsed.fields[0].target, 'E-bikes');
+  });
 });
 
 describe('full-course content preview route', function() {
@@ -1253,9 +1262,22 @@ describe('full-course document export overlay (isolated)', function() {
     origin.constants.enableAITranslation = true;
     view.postRender();
     assert.strictEqual(requests.length, 1);
-    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients');
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/availability');
     requests[0].success();
     assert.strictEqual(button.hidden, false);
+    button.hidden = true;
+    view.postRender();
+    if (requests[1].failure) requests[1].failure({ status: 500 });
+    assert.strictEqual(button.hidden, true);
+  });
+
+  it('enables AI translation by default but allows the server to disable it', function() {
+    var config = new (require('../lib/configuration').constructor)();
+    assert.strictEqual(config.getConfig('enableAITranslation'), true);
+    assert.strictEqual(config.getAllClientSideConfigs().enableAITranslation, true);
+    config.setConfig('enableAITranslation', false);
+    assert.notStrictEqual(config.getConfig('enableAITranslation'), true);
+    assert.notStrictEqual(config.getAllClientSideConfigs().enableAITranslation, true);
   });
 
   it('exposes the AI feature flag, but not unrelated server configuration, to the client', function() {
@@ -1343,6 +1365,90 @@ describe('full-course document export overlay (isolated)', function() {
     assert.strictEqual(aborted, 1); assert.strictEqual(removed, true); assert.strictEqual(options.isDisposed(), true);
   });
 
+  it('starts with no client selected and resets selection after saving credentials', function() {
+    var elements = {}, requests = [], selectedOnLoad = [];
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '', options: [],
+        val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        empty: function() { this.options = []; this.value = ''; return this; }
+      });
+    }
+    function jquery() {
+      return { val: function(value) { this.value = value; return this; },
+        text: function(value) { this.label = value; return this; },
+        appendTo: function(select) { select.options.push(this); return this; } };
+    }
+    jquery.ajax = function(options) {
+      var request = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(request); return request;
+    };
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } } },
+      'core/views/originView': { extend: function(value) { return value; } }
+    }, { $: jquery });
+    var view = Object.create(proto); view.$ = element;
+    view.setBusy = function() {};
+    view.loadGlossaries = function() { selectedOnLoad.push(element('.ai-translation-client').value); };
+    view.loadClients();
+    requests[0].onDone({ clients: ['ILO', 'LUDIAN'], canManage: true });
+    var select = element('.ai-translation-client');
+    assert.deepStrictEqual(select.options.map(function(option) { return option.value; }), ['', 'ILO', 'LUDIAN']);
+    assert.strictEqual(select.options[0].label, 'app.aitranslationselectclient');
+    assert.strictEqual(select.value, '');
+    assert.deepStrictEqual(selectedOnLoad, ['']);
+    select.value = 'ILO';
+    element('.ai-client-name').value = 'LUDIAN';
+    element('.ai-client-endpoint').value = 'https://example.test';
+    element('.ai-client-region').value = 'region';
+    element('.ai-client-key').value = 'key';
+    view.saveClient();
+    requests[1].onDone();
+    requests[2].onDone({ clients: ['ILO', 'LUDIAN'], canManage: true });
+    assert.strictEqual(select.value, '');
+    assert.deepStrictEqual(selectedOnLoad, ['', '']);
+  });
+
+  it('protects unsaved glossary edits when the client is deselected', function() {
+    var selected = '', pending, reset = false, aborted = false, status;
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { l10n: { t: function(key) { return key; } },
+        Notify: { confirm: function(options) { pending = options.callback; } } },
+      'core/views/originView': { extend: function(value) { return value; } }
+    });
+    var view = Object.create(proto);
+    view.setBusy = function(value) { this.busy = value; };
+    view.$ = function(selector) {
+      return { val: function(value) {
+        if (selector !== '.ai-translation-client') return '';
+        if (!arguments.length) return selected;
+        selected = value; return this;
+      } };
+    };
+    view.glossaryClient = 'ILO';
+    view.glossaryDirty = true;
+    view.glossaryRequest = { abort: function() { aborted = true; } };
+    view.resetGlossary = function() { reset = true; };
+    view.renderGlossaries = view.renderGlossaryManagement = function() {};
+    view.glossaryStatus = function(message) { status = message; };
+    view.loadGlossaries();
+    assert.strictEqual(view.busy, true);
+    pending(false);
+    assert.strictEqual(selected, 'ILO');
+    assert.strictEqual(reset, false);
+    assert.strictEqual(aborted, false);
+    selected = '';
+    view.loadGlossaries();
+    pending(true);
+    assert.strictEqual(reset, true);
+    assert.strictEqual(aborted, true);
+    assert.strictEqual(status, 'app.aiglossaryselectclient');
+  });
+
   it('loads named glossaries for the selected client and filters them by both languages', function() {
     var elements = {}, requests = [];
     function element(selector) {
@@ -1400,6 +1506,405 @@ describe('full-course document export overlay (isolated)', function() {
     view.loadGlossaries();
     requests[2].onDone({});
     assert.strictEqual(view.glossariesReady, false);
+    view.loadGlossaries('Glossary deleted.');
+    requests[3].onDone({ glossaries: [] });
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'Glossary deleted.');
+  });
+
+  it('guides users through loading and starting glossaries and tracks edits to every field', function() {
+    var elements = {}, requests = [], delegated = [];
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '',
+        val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        empty: function() { return this; },
+        trigger: function(event) { this.triggered = event; return this; }
+      });
+    }
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { editor: { data: { config: new Backbone.Model({ _defaultLanguage: 'en' }) } },
+        sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function() {} },
+      'core/views/originView': { extend: function(value) { return value; } }
+    }, { window: { confirm: function() { return true; } }, $: { ajax: function(options) {
+      var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(item);
+      return item;
+    } } });
+    var view = Object.create(proto);
+    view.$ = element;
+    view.cid = 'test';
+    view.undelegateEvents = function() {};
+    view.$el = { on: function(event, selector, handler) {
+      delegated.push({ event: event.split('.')[0], selector: selector, handler: handler });
+    } };
+    view.renderGlossaryTerms = function(terms) { view.renderedTerms = terms; };
+    view.glossariesReady = true;
+    view.glossaries = [];
+    view.loadGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryselectclient');
+    view.importGlossary();
+    view.addGlossaryTerm();
+    view.saveGlossary();
+    view.deleteGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryselectclient');
+    assert.strictEqual(requests.length, 0);
+    view.newGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryselectclient');
+    element('.ai-translation-client').value = 'client';
+    element('.ai-translation-language').value = 'fr';
+    view.newGlossary();
+    assert.strictEqual(element('.ai-glossary-source').value, 'en');
+    assert.strictEqual(element('.ai-glossary-target').value, 'fr');
+    assert.strictEqual(element('.ai-glossary-name').triggered, 'focus');
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarynewinstructions');
+    view.glossaries = [{ name: 'french' }];
+    view.loadGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarychooseload');
+    element('.ai-glossary-manage-list').value = 'french';
+    view.loadGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryloading');
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients/client/glossaries/french');
+    requests[0].onDone({ glossary: { name: 'french', sourceLanguage: 'en', targetLanguage: 'fr',
+      terms: [{ source: 'cat', target: 'chat', keepCapitalization: true }], revision: 'a'.repeat(32) } });
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryloaded');
+    assert.strictEqual(view.renderedTerms[0].source, 'cat');
+    Backbone.View.prototype.delegateEvents.call(view);
+    ['ai-glossary-name', 'ai-glossary-source', 'ai-glossary-target', 'ai-glossary-term-input'].forEach(function(className) {
+      var listener = delegated.find(function(item) { return item.event === 'input' && item.selector === '.' + className; });
+      assert(listener, 'No delegated input listener for ' + className);
+      view.glossaryDirty = false;
+      listener.handler({});
+      assert.strictEqual(view.glossaryDirty, true);
+    });
+  });
+
+  it('imports glossary terms and saves or deletes them with a revision', function() {
+    var elements = {}, requests = [], events = [], rendered, pending;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '',
+        val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        empty: function() { this.emptied = true; return this; }
+      });
+    }
+    function Reader() {}
+    Reader.prototype.readAsDataURL = function() {
+      this.result = 'data:text/csv;base64,' + Buffer.from('source,target,keep_capitalization\ncat,Chat,false').toString('base64');
+      this.onload();
+    };
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function(event) { events.push(event); },
+        Notify: { confirm: function(options) { pending = options.callback; } } },
+      'core/views/originView': { extend: function(proto) { return proto; } }
+    }, { FileReader: Reader,
+      $: { ajax: function(options) {
+        var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+          fail: function(callback) { this.onFail = callback; return this; } };
+        requests.push(item);
+        return item;
+      } } });
+    var view = Object.create(proto);
+    view.$ = element;
+    view.jobLoaded = true;
+    view.glossaryTerms = function() { return rendered || []; };
+    view.renderGlossaryTerms = function(terms) { rendered = terms; };
+    view.loadGlossaries = function() {};
+    element('.ai-translation-client').value = 'client';
+    element('.ai-glossary-name').value = 'french';
+    element('.ai-glossary-source').value = 'en';
+    element('.ai-glossary-target').value = 'fr';
+    element('.ai-glossary-file').files = [{ size: 45 }];
+    view.importGlossary();
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients/client/glossary-import');
+    assert(Buffer.from(JSON.parse(requests[0].options.data).csvBase64, 'base64').toString().includes('cat,Chat,false'));
+    var terms = [{ source: 'cat', target: 'Chat', keepCapitalization: false }];
+    requests[0].onDone({ terms: terms });
+    assert.strictEqual(view.glossaryDirty, true);
+    view.saveGlossary();
+    var saved = JSON.parse(requests[1].options.data);
+    assert.strictEqual(saved.revision, null);
+    assert.deepStrictEqual(saved.glossary.terms, terms);
+    requests[1].onDone({ glossary: { revision: 'a'.repeat(32) } });
+    assert.strictEqual(view.glossaryDirty, false);
+    assert.strictEqual(view.glossaryRevision, 'a'.repeat(32));
+    element('.ai-glossary-manage-list').value = 'french';
+    view.deleteGlossary();
+    assert.strictEqual(requests.length, 2);
+    pending(true);
+    assert.strictEqual(requests[2].options.type, 'DELETE');
+    assert.strictEqual(JSON.parse(requests[2].options.data).revision, 'a'.repeat(32));
+    requests[2].onDone({ success: true });
+    assert.strictEqual(view.glossaryName, null);
+    assert.strictEqual(element('.ai-glossary-name').value, '');
+    assert.strictEqual(element('.ai-glossary-name').readonly, false);
+    assert.strictEqual(element('.ai-glossary-source, .ai-glossary-target, .ai-glossary-file').value, '');
+    assert.strictEqual(element('.ai-glossary-manage-list').value, '');
+    assert.strictEqual(element('.ai-glossary-terms').emptied, true);
+    assert(events.includes('modal:disableCancelButton'));
+  });
+
+  it('reports save errors and starts a new glossary without a discard prompt after saving', function() {
+    var elements = {}, requests = [], confirmations = 0, resets = 0;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '',
+        val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        prop: function(key, value) { this[key] = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        trigger: function() { return this; }
+      });
+    }
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { editor: { data: { config: new Backbone.Model({ _defaultLanguage: 'en' }) } },
+        sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function() {},
+        Notify: { confirm: function() { confirmations++; } } },
+      'core/views/originView': { extend: function(value) { return value; } }
+    }, { $: { ajax: function(options) {
+      var request = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(request);
+      return request;
+    } } });
+    var view = Object.create(proto);
+    view.$ = element;
+    view.glossaryTerms = function() { return []; };
+    view.loadGlossaries = function() {};
+    view.resetGlossary = function() { resets++; this.glossaryDirty = false; };
+    element('.ai-translation-client').value = 'client';
+    element('.ai-glossary-name').value = 'invalid name';
+    element('.ai-glossary-source').value = 'en';
+    element('.ai-glossary-target').value = 'fr';
+    view.glossaryDirty = true;
+    view.saveGlossary();
+    assert.strictEqual(requests.length, 0);
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryinvalid');
+    assert.strictEqual(view.glossaryDirty, true);
+    element('.ai-glossary-name').value = 'french';
+    view.saveGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarysaving');
+    requests[0].onFail({ responseJSON: { message: 'Save failed' } });
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'Save failed');
+    assert.strictEqual(view.glossaryDirty, true);
+    view.saveGlossary();
+    requests[1].onDone({ glossary: { revision: 'a'.repeat(32) } });
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarysaved');
+    assert.strictEqual(view.glossaryDirty, false);
+    view.newGlossary();
+    assert.strictEqual(confirmations, 0);
+    assert.strictEqual(resets, 1);
+    view.markGlossaryDirty();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossaryunsaved');
+    view.newGlossary();
+    assert.strictEqual(confirmations, 1);
+  });
+
+  it('deletes only the selected glossary after confirmation and protects unsaved changes', function() {
+    var elements = {}, requests = [], confirmation, pending, message, resets = 0, reloads = 0;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '', val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; }
+      });
+    }
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key, options) { if (options) confirmation = options; return key; } },
+        Notify: { confirm: function(options) { pending = options.callback; } } },
+      'core/views/originView': { extend: function(value) { return value; } }
+    }, { $: { ajax: function(options) {
+      var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(item); return item;
+    } } });
+    var view = Object.create(proto); view.$ = element;
+    view.setBusy = function(value) { this.busy = value; };
+    view.glossaryMessage = function(value) { message = value; };
+    view.showGlossaryError = function(response) { message = response.responseJSON.message; };
+    view.resetGlossary = function() { resets++; };
+    view.loadGlossaries = function() { reloads++; };
+    element('.ai-translation-client').value = 'client';
+    view.deleteGlossary();
+    assert.strictEqual(message, 'app.aiglossarychoosedelete');
+    element('.ai-glossary-manage-list').value = 'spanish';
+    view.glossaryName = 'french'; view.glossaryRevision = 'a'.repeat(32); view.glossaryDirty = true;
+    view.deleteGlossary();
+    assert.strictEqual(message, 'app.aiglossarydeleteunsaved');
+    assert.strictEqual(requests.length, 0);
+    view.glossaryDirty = false;
+    view.deleteGlossary();
+    assert.strictEqual(requests.length, 0);
+    assert.strictEqual(confirmation.name, 'spanish');
+    assert.strictEqual(confirmation.client, 'client');
+    pending(false);
+    view.deleteGlossary();
+    element('.ai-glossary-manage-list').value = 'other';
+    pending(true);
+    assert.strictEqual(message, 'app.aiglossaryselectionchanged');
+    assert.strictEqual(requests.length, 0);
+    element('.ai-glossary-manage-list').value = 'spanish';
+    view.deleteGlossary();
+    pending(true);
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients/client/glossaries/spanish');
+    assert.strictEqual(requests[0].options.type, 'GET');
+    requests[0].onDone({ glossary: { name: 'french', revision: 'b'.repeat(32) } });
+    assert.strictEqual(message, 'app.aiglossaryunavailable');
+    assert.strictEqual(requests.length, 1);
+    view.deleteGlossary();
+    pending(true);
+    requests[1].onDone({ glossary: { name: 'spanish', revision: 'b'.repeat(32) } });
+    assert.strictEqual(requests[2].options.type, 'DELETE');
+    assert.strictEqual(requests[2].options.url, 'ai-translation/tenant/clients/client/glossaries/spanish');
+    assert.strictEqual(JSON.parse(requests[2].options.data).revision, 'b'.repeat(32));
+    requests[2].onFail({ responseJSON: { message: 'Glossary changed' } });
+    assert.strictEqual(message, 'Glossary changed');
+    assert.strictEqual(reloads, 0);
+    view.deleteGlossary();
+    pending(true);
+    requests[3].onDone({ glossary: { name: 'spanish', revision: 'c'.repeat(32) } });
+    requests[4].onDone({ success: true });
+    assert.strictEqual(message, 'app.aiglossarydeleted');
+    assert.strictEqual(resets, 1);
+    assert.strictEqual(reloads, 1);
+    view.deleteGlossary();
+    pending(true);
+    requests[5].onDone({ glossary: { name: 'spanish', revision: 'd'.repeat(32) } });
+    requests[6].onDone({});
+    assert.strictEqual(message, 'app.aiglossarydeleteuncertain');
+    assert.strictEqual(resets, 1);
+    assert.strictEqual(reloads, 2);
+  });
+
+  it('discards changes only after confirmation and reloads the saved glossary', function() {
+    var elements = {}, requests = [], pending, rendered;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '', val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        empty: function() { this.emptied = true; return this; }
+      });
+    }
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { sessionModel: { get: function() { return 'tenant'; } },
+        l10n: { t: function(key) { return key; } }, trigger: function() {},
+        Notify: { confirm: function(options) { pending = options.callback; } } },
+      'core/views/originView': { extend: function(value) { return value; } }
+    }, { $: { ajax: function(options) {
+      var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(item); return item;
+    } } });
+    var view = Object.create(proto); view.$ = element;
+    view.renderGlossaryTerms = function(terms) { rendered = terms; };
+    element('.ai-translation-client').value = 'client';
+    view.discardGlossary();
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarynothingtodiscard');
+    view.glossaryName = 'french'; view.glossaryRevision = 'a'.repeat(32); view.glossaryDirty = true;
+    view.discardGlossary();
+    assert.strictEqual(requests.length, 0);
+    pending(false);
+    assert.strictEqual(view.glossaryDirty, true);
+    view.discardGlossary();
+    pending(true);
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients/client/glossaries/french');
+    requests[0].onFail({ responseJSON: { message: 'Unavailable' } });
+    assert.strictEqual(view.glossaryDirty, true);
+    view.discardGlossary();
+    pending(true);
+    var terms = [{ source: 'cat', target: 'chat', keepCapitalization: true }];
+    requests[1].onDone({ glossary: { name: 'french', revision: 'b'.repeat(32),
+      sourceLanguage: 'en', targetLanguage: 'fr', terms: terms } });
+    assert.strictEqual(view.glossaryDirty, false);
+    assert.strictEqual(rendered, terms);
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarydiscarded');
+    view.glossaryName = null; view.glossaryDirty = true;
+    view.discardGlossary();
+    pending(true);
+    assert.strictEqual(view.glossaryDirty, false);
+    assert.strictEqual(element('.ai-glossary-terms').emptied, true);
+    assert.strictEqual(element('.ai-glossary-status').textValue, 'app.aiglossarydiscarded');
+  });
+
+  it('continues new, load and import actions after asynchronous confirmation', function() {
+    var elements = {}, requests = [], pending, rendered = [{ source: 'old', target: 'ancien' }];
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '', val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        text: function(value) { this.textValue = value; return this; },
+        empty: function() { return this; }, trigger: function() { return this; }
+      });
+    }
+    function Reader() {}
+    Reader.prototype.readAsDataURL = function() {
+      this.result = 'data:text/csv;base64,YQ==';
+      this.onload();
+    };
+    var proto = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': { sessionModel: { get: function() { return 'tenant'; } },
+        editor: { data: { config: new Backbone.Model({ _defaultLanguage: 'en' }) } },
+        l10n: { t: function(key) { return key; } }, trigger: function() {},
+        Notify: { confirm: function(options) { pending = options.callback; } } },
+      'core/views/originView': { extend: function(value) { return value; } }
+    }, { FileReader: Reader, $: { ajax: function(options) {
+      var item = { options: options, done: function(callback) { this.onDone = callback; return this; },
+        fail: function(callback) { this.onFail = callback; return this; } };
+      requests.push(item); return item;
+    } } });
+    var view = Object.create(proto); view.$ = element;
+    view.renderGlossaryTerms = function(terms) { rendered = terms; };
+    view.glossaryTerms = function() { return rendered; };
+    element('.ai-translation-client').value = 'client';
+    element('.ai-translation-language').value = 'fr';
+    view.glossaryDirty = true;
+    view.newGlossary();
+    pending(false);
+    assert.strictEqual(view.glossaryDirty, true);
+    view.newGlossary();
+    pending(true);
+    assert.strictEqual(view.glossaryDirty, false);
+    assert.strictEqual(element('.ai-glossary-target').value, 'fr');
+    view.glossaryDirty = true;
+    element('.ai-glossary-manage-list').value = 'french';
+    view.loadGlossary();
+    assert.strictEqual(requests.length, 0);
+    pending(true);
+    assert.strictEqual(requests[0].options.url, 'ai-translation/tenant/clients/client/glossaries/french');
+    requests[0].onDone({ glossary: { name: 'french', revision: 'a'.repeat(32),
+      sourceLanguage: 'en', targetLanguage: 'fr', terms: rendered } });
+    element('.ai-glossary-file').files = [{ size: 10 }];
+    view.importGlossary();
+    assert.strictEqual(requests.length, 1);
+    pending(true);
+    assert.strictEqual(requests[1].options.url, 'ai-translation/tenant/clients/client/glossary-import');
+  });
+
+  it('closes the AI translation overlay through the modal contract', function() {
+    var events = [], removed = false, modalRemoved = false, noScrollRemoved = false, callbackData;
+    var origin = { trigger: function(event) { events.push(event); } };
+    var ai = load('frontend/src/modules/editor/global/views/editorAITranslationView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(value) { return value; } }
+    });
+    var modal = load('frontend/src/modules/modal/views/modalView.js', { 'core/origin': origin }, {
+      Backbone: { View: { extend: function(value) { return value; } } },
+      $: function() { return { removeClass: function() { noScrollRemoved = true; } }; }
+    });
+    var wrapper = Object.create(modal);
+    wrapper.modalView = Object.create(ai);
+    wrapper.modalView.remove = function() { removed = true; };
+    wrapper.options = { onCancel: function(data) { callbackData = data; } };
+    wrapper.remove = function() { modalRemoved = true; };
+    wrapper.onCloseButtonClicked();
+    assert.strictEqual(Object.keys(callbackData).length, 0);
+    assert(removed && modalRemoved && noScrollRemoved && events.includes('modal:closed'));
   });
 
   it('shows persistent job progress and requires confirmation to release a stale job', function() {
@@ -1473,9 +1978,13 @@ describe('full-course document export overlay (isolated)', function() {
     view.postRender();
     view.jobLoaded = true;
     assert.strictEqual(element('.ai-translation-source-language').value, 'en');
-    element('.ai-translation-client').value = 'client';
     element('.ai-translation-language').value = 'fr';
     element('.ai-translation-direction').value = 'ltr';
+    element('.ai-translation-consent').checked = true;
+    view.translate();
+    assert.strictEqual(requests.length, 0);
+    assert.strictEqual(element('.ai-translation-status').value, 'app.aitranslationinvalid');
+    element('.ai-translation-client').value = 'client';
     element('.ai-translation-consent').checked = false;
     view.translate();
     assert.strictEqual(requests.length, 0);

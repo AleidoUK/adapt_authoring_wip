@@ -62,6 +62,9 @@ baseSchemas)` with a saved course and the Authoring Tool's base content schemas.
 - `warnings` identifying stored plugin data not described by its schema. These may include
   non-translatable plugin metadata; they must be reviewed rather than treated as proof that the
   inventory is complete.
+- `inactiveExtensionFields` identifies global fields omitted from new translation exports when all
+  saved instances of their extension are explicitly disabled and course data contains no direct
+  reference to those globals. Active or uncertain extensions are retained.
 
 Course and configuration fields precede the tree; siblings use saved sort order with ID as a
 deterministic tie-breaker. Selected extension, menu and theme schemas and component and plugin
@@ -91,7 +94,7 @@ Refactor the existing Full Course copy operation into a reusable service.
   language, source snapshot and original-to-copy content ID mappings.
 - Preserve the existing page and menu reference remapping, extending it where other reference
   forms are needed for translation and multilingual publishing.
-- Mark translated copies as **Awaiting review** initially.
+- Mark completed copies as ready while retaining explicit incomplete/failure states.
 - Surface copy and remapping failures and handle incomplete copies explicitly.
 
 **Acceptance:** The copied course can be edited independently, its supported internal links work,
@@ -103,7 +106,7 @@ The existing duplicate action and the translation-copy foundation share
 [fullCourseCopy.js](../lib/fullCourseCopy.js). The internal `CourseContent.createTranslationCopy`
 service checks access to the source, verifies the Stage 1 snapshot and rejects inventory warnings
 before copying. It rechecks the source after copying, sets the target language and direction, and
-stores the source ID, snapshot, target language, review status and complete content ID mapping on
+stores the source ID, snapshot, target language, completion status and complete content ID mapping on
 the translated course. Metadata is editor-only and cannot be set through ordinary course create
 or update requests. The translated copy starts private to its creator (administrators retain
 their normal access); an ordinary duplicate is not automatically linked as a translation.
@@ -151,6 +154,12 @@ invalid language and courses with no translatable fields block the export with a
 Empty plugin-location placeholders and saved empty-string defaults for object fields are accepted;
 any runtime fallback text not present in the saved course is not included and may need separate
 translation review.
+Fields containing only protected placeholders or links are omitted from file export formats;
+they remain unchanged in the copy. Embedded placeholders remain in exported text. Existing exports
+that include standalone protected fields are still accepted. Extension globals identified as inactive
+are omitted from file and AI translation, but older files containing them remain importable.
+New translation baselines omit these fields unless the import actually translated them; they are
+reported as added if the extension later becomes active.
 
 JSON stores the metadata and an ordered `fields` array. XLIFF 1.2 uses one `trans-unit` per field,
 with the snapshot in the file header and record/path context on each unit. Rich text is XML-escaped
@@ -186,18 +195,31 @@ linked copy; invalid imports do not modify the source.
 The Manage translations overlay also accepts a translated XLIFF 1.2, JSON or CSV file, a target language code
 and direction. Before creating a copy, import checks tenant and course access, course creation
 permission, the fresh inventory and snapshot, every field ID, original source, location and path.
-Blank targets, missing or duplicated fields, modified markup, links or protected placeholders are
-rejected. The conservative markup check allows translated `alt`, `title` and `aria-label` text but
-requires the original tag and attribute structure. XLIFF import currently accepts the exported
+Blank targets, missing translatable or duplicated fields, modified markup, links or protected placeholders are
+rejected by default. The import screen lists each protected-content issue with the original and supplied
+text and expected and actual protected content. If the only problems are missing protected content,
+an administrator can explicitly confirm an import of the supplied text. For this override, markup must
+either be unchanged or completely removed, and protected tokens may only be removed, not added or
+changed. Unsafe or partially modified markup, invalid metadata and blank targets remain blocked.
+The translated course may malfunction until the issues are fixed. A historical CSV report containing
+source and translated record IDs, field paths and values at import is saved with the linked translation;
+download it from Manage translations on the original course. Its contents do not update as fields are fixed.
+The markup check allows translated `alt`, `title` and `aria-label` text. XLIFF import currently accepts the exported
 single ungrouped file with plain-text source and target elements; inline XML and restructurings by
 CAT tools are explicitly unsupported and have not been tested with individual CAT products.
 
 After validation, the copy service remaps the inventory to the copied records, applies the targets,
-sets language and direction, rechecks the source, then marks the private copy `awaiting_review`.
+sets language and direction, rechecks the source, then marks the private copy `ready`.
+Older `awaiting_review` and `reviewed` copies remain editable without a review step.
 Quoted rich-text `<a href="#/id/PAGE_ID">` references are remapped; other rich-text link forms are
 not. A failed operation identifies the incomplete private copy, which may require manual cleanup.
 The original course and shared asset-library files are not modified. Source checks are not an atomic
 database transaction, so concurrent edits remain a limitation.
+
+Copies created before the course schema persisted translation metadata may lack their link and
+content ID mapping, even if a baseline was saved. After updating and restarting the server,
+re-import the translation to create a linked copy. Existing copies are not changed; preserve any
+subsequent edits before replacing them.
 
 ## Stage 5: Azure AI translation
 
@@ -209,13 +231,13 @@ Add an **AI Translate Course** button beneath **Export document** in the Full Co
   observing service limits. Show progress and actionable failures.
 - Preserve and validate rich text, glossary markers, placeholders and protected values.
 - Pass completed results through the same validation and copy-creation process as manual imports.
-- Keep credentials and sensitive glossary URLs server-side; restrict access by tenant and role.
+- Keep credentials and glossary terms server-side; restrict access by tenant and role.
   Validate configured endpoints and avoid logging credentials or course text.
 - Clearly indicate that course content is sent to Azure and may incur charges.
 - Review the existing Grunt and demo approaches for reuse, but harden error handling, logging,
   glossary processing and request efficiency rather than integrating them unchanged.
 
-**Acceptance:** Successful translations create a linked copy for review. Failed or incomplete
+**Acceptance:** Successful translations create a linked copy. Failed or incomplete
 jobs do not report success or change the original course.
 
 ### Stage 5 progress
@@ -256,36 +278,58 @@ The internal [course translation service](../lib/azureCourseTranslation.js) mask
 entities, links and placeholders with protected HTML markers, translates text and accessible
 attributes, and rejects altered or missing markers. It validates the complete result using the
 manual-import checks. The copy service checks creation and source access before Azure, rechecks
-the source after translation and again while creating the private review copy. Failures before
+the source after translation and again while creating the private copy. Failures before
 copying leave no copy. Tests use synthetic Azure responses; marker behaviour and the complete
 workflow have not yet been tested with a live Azure resource.
 
-An opt-in **AI Translate Course** action is now present beneath **Export document**. To enable it,
-an administrator must set `enableAITranslation` to `true` in the server configuration and supply
-the encryption key separately as described above. Only the existing **Super Admin** role can add
-or replace Azure clients, scoped to the current tenant; authors with course creation and source
-access can select a client and translate. Stored keys are never returned to the browser. The
-overlay requires acknowledgement that content is sent to Azure and may incur charges.
+The **AI Translate Course** action is enabled by default for **Super Admins** beneath **Export
+document**. Set `enableAITranslation` to `false` in `conf/config.json` to disable it, and restart
+the server after changing the setting. If the server loads configuration from environment variables
+instead (when `serverPort` is set), use `enableAITranslation=n` to disable it. The encryption key
+must be supplied separately as described above before configuring clients or translating. Super
+Admins need course creation and source access to translate; clients are scoped to the current
+tenant. Stored keys are never returned to the browser. The overlay requires acknowledgement that
+content is sent to Azure and may incur charges.
 
-Super Admins can add or replace named glossaries per tenant and client; authors can select one
-whose source and target languages match, or choose no glossary. Links, including SAS tokens, are
-AES-256-GCM encrypted with tenant/client/name authentication and never returned to the browser.
-Only direct Azure Blob HTTPS hosts are allowed; redirects and private/reserved IPv4 addresses are
-rejected. Private endpoints and other storage hosts are not supported. The CSV must be UTF-8 with
-two `source,target` columns, at most 1,000 nonblank unique plain-text terms and 2 MB. Matching is
-case-insensitive, longest first, and uses Unicode word boundaries. Terms cannot span markup,
-entities or placeholders; text in supported accessible attributes is included. Each selected term
-is protected from Azure and replaced with its exact configured target, without inflection or
-context-sensitive changes. The full translation is validated before copying. Unavailable,
-malformed or mismatched selected glossaries stop the translation before an Azure request.
-Glossary data and SAS URLs must be appropriately secured in Azure; expiring links need replacing.
+Super Admins can create, edit and delete named glossaries per tenant and client, edit individual
+terms, and import terms from a CSV before saving. Choose a matching source and target language
+pair when creating the glossary. CSV files must be UTF-8, at most 2 MB and contain 1 to 1,000
+unique plain-text rows. The columns are `source,target` and an optional
+`keep_capitalization` (`true` or `false`, default `true` when omitted). Imported terms are
+editable before saving. For example:
+
+```csv
+source,target,keep_capitalization
+apple,Pomme,false
+brand,MyBrand,true
+```
+
+Download the glossary CSV template in the overlay and replace its example rows with your terms.
+Choose an existing glossary and select **Load glossary** to edit it, or choose **New glossary**
+to prepare the fields for a new one; save after editing or importing terms.
+
+The tool stores glossary terms in the tenant database, not in Azure Blob Storage. Existing
+Azure-linked glossaries must be imported again; their old encrypted link files are not deleted.
+Protect database access and backups as glossary terms are stored alongside other authoring data,
+not encrypted by the translation credential key. A revision check prevents concurrent editors
+from silently overwriting one another. Each translation uses the saved glossary snapshot loaded
+when the job starts, even if a glossary is subsequently changed or deleted.
+
+Matching is case-insensitive, longest first, and uses Unicode word boundaries. Terms cannot span
+markup, entities or placeholders; text in supported accessible attributes is included. When
+`keep_capitalization` is `true`, the target is kept exactly as entered. When `false`, its first
+cased letter is made uppercase or lowercase to match the first cased letter of the matched
+source; the rest of the target is unchanged. This does not adjust grammatical inflection or
+sentence context. Matched terms are protected from Azure and substituted by the authoring tool.
+Empty, invalid or mismatched selected glossaries stop the translation before an Azure request.
+The full translation is validated before copying.
 
 The translation runs independently of the browser request. Its latest job state is stored per
 course in the tenant MongoDB database, with an atomic course-level guard shared across server
 processes. The editor can reopen and poll the current job, showing its phase and completed Azure
 batches. Only the initiating author receives the private result or incomplete-copy ID; source
 course access is required to see any job status. The stored record contains the job, owner, course,
-target language, timing, progress and result metadata, but not credentials, glossary links or
+target language, timing, progress and result metadata, but not credentials, glossary terms or
 course content. Starting another job replaces the previous record; this is not a job history.
 
 There are no automatic retries or resumption after a restart. A job that has not sent a heartbeat
@@ -299,19 +343,19 @@ Manual release does not cancel an in-flight worker; releasing without confirming
 can cause duplicate charges or copies. Review the course list and Azure charges before retrying.
 
 **Still outstanding:** Live Azure and real-course end-to-end verification, including service
-access and the background/recovery workflow. Keep the feature disabled until deployment security
+access and the background/recovery workflow. Disable the feature until deployment security
 and these limitations have been reviewed.
 
 ## Stage 6: Translation management
 
-- Show linked translations on the parent course with their language and review status.
+- Show linked translations on the parent course with their language.
 - Allow permitted authors to open and review each translated copy.
 - Detect when the parent has changed since translation and mark affected copies as potentially
   out of date.
 - Define a refresh workflow that identifies changes without silently overwriting translation
   reviewers' edits.
 
-**Acceptance:** Authors can distinguish reviewed translations from those needing review or updates.
+**Acceptance:** Authors can identify linked translations and detect source changes.
 
 ### Stage 6 progress
 
@@ -338,8 +382,8 @@ hash. They must be reported as baseline-unavailable; the current course must not
 treated as their original.
 
 The Full Course editor now has a **Manage translations** overlay. It lists linked copies that
-the current user can read, shows each copy's current configured language and existing review
-status, and compares the saved source snapshot with the translation's original snapshot. A
+the current user can read, shows each copy's current configured language,
+and compares the saved source snapshot with the translation's original snapshot. A
 changed snapshot indicates a potentially outdated translation, not necessarily changed text.
 Source changes are unknown when the inventory reports unmapped plugin data. Missing historical
 baselines are shown explicitly; a matching baseline manifest is checked for integrity when the
@@ -354,7 +398,7 @@ reviewed manually; missing or invalid mappings are reported rather than guessed.
 translation is a point-in-time read, not evidence that it is unedited or approved. Where a
 matching editor screen can be determined, authors can open that translated record from the
 comparison and edit it using the existing course editor. This does not mark the source change as
-resolved or the translation as reviewed. Inventories are not atomic snapshots; changes made
+resolved. Inventories are not atomic snapshots; changes made
 while a comparison is being assembled may require refreshing it. Plugin/schema changes and shared
 asset changes may need separate review even if no field differences are listed. Saved source and
 translation access are checked independently; inaccessible copies are not listed, and comparison
@@ -386,10 +430,24 @@ The content save, source checks and status recording span multiple documents and
 If recording fails after a save, the error says the field was saved but its status was not recorded;
 refresh and review it. Out-of-order records can leave a field needing review, and comparisons
 are point-in-time reads. Existing ordinary editor saves do not participate in the atomic guard,
-and shared asset changes are not covered. Review approval, Azure and file-based selective updates
-are **not implemented yet**.
+and shared asset changes are not covered. Azure and file-based selective updates are
+**not implemented yet**. There is no translation approval step.
 
 ## Stage 7: Multilingual publishing and source export
+
+**In progress:** Publishing and source export offer a language selector when accessible linked
+translations exist. Authors can select the original and/or translations and choose a combined
+package or separate packages. The selector warns when translations may be outdated. Each selected
+course is authorised and checked again before the package is delivered; jobs use isolated working
+directories. Combined packages reject duplicate languages, incompatible shared settings and
+configuration assets that cannot safely be localised. Language Picker warns learners that switching
+languages resets progress. Framework production build and language metadata have been tested with
+isolated fixtures; learner interaction and LMS/SCORM behaviour still need end-to-end testing.
+Combined source packages cannot be re-imported into the Authoring Tool.
+Downloads use the opened course name with `_langs` appended. In combined packages containing
+English (`en`), identical assets with matching file extensions may be shared from the English folder;
+assets potentially referenced by other asset files remain in their language folders. Without English,
+assets remain separate.
 
 Show **Publish multi-language** and **Export multi-language source** on the parent course when
 linked translations exist. Allow authors to select the versions to include.
@@ -400,11 +458,12 @@ linked translations exist. Allow authors to select the versions to include.
 - Reconcile the identities and internal references needed for navigation and tracking across
   language versions. Preserve each translated course's own editable IDs.
 - Test language switching, right-to-left languages, assets, deep links and SCORM progress.
-- Extend multilingual source import if round-tripping multilingual packages into the Authoring
-  Tool is required; the current import flow selects one language.
+- The source importer rejects packages containing multiple language folders rather than silently
+  importing only one. Recreating linked translations from such packages is not supported.
 
 **Acceptance:** The selected languages work in the published package and exported source.
-Incompatible or unapproved versions are blocked with an explanation.
+Incompatible or incomplete versions are blocked with an explanation; potentially stale versions
+are flagged for review rather than blocked.
 
 ## Stage 8: Testing, documentation and rollout
 

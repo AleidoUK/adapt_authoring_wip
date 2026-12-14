@@ -2,6 +2,8 @@ var assert = require('assert');
 var fs = require('fs');
 var path = require('path');
 var vm = require('vm');
+var os = require('os');
+var fsExtra = require('fs-extra');
 var createRequire = require('module').createRequire;
 var express = require('express');
 var request = require('supertest');
@@ -15,9 +17,9 @@ function field(value) {
   return { id: FIELD, recordType: 'course', recordId: SOURCE, location: [], path: ['body'], value: value };
 }
 
-function harness() {
+function harness(tempDir) {
   var h = { user: { _id: 'user', tenant: { _id: 'tenant' } }, denied: [], readDenied: [],
-    records: new Map(), reads: [], warnings: [], snapshot: SNAPSHOT, value: 'Original', updates: [] };
+    records: new Map(), reads: [], warnings: [], snapshot: SNAPSHOT, value: 'Original', updates: [], tempDir: tempDir };
   h.original = { _id: SOURCE, _tenantId: 'tenant', title: 'Source' };
   h.copies = [COPY, PRIVATE].map(function(id) {
     return { _id: id, _tenantId: 'tenant', title: id === COPY ? 'French' : 'Private', body: 'Traduction actuelle',
@@ -56,7 +58,10 @@ function harness() {
     retrieve: function(type, query, options, callback) {
       h.reads.push({ type: type, query: query });
       if (h.databaseError) return callback(new Error('Database failure'));
-      if (type === 'config') return callback(null, [{ _defaultLanguage: h.language || 'fr', _defaultDirection: 'ltr' }]);
+      if (type === 'config') return callback(null, [{
+        _defaultLanguage: String(query._courseId) === SOURCE ? (h.sourceLanguage || 'en') : (h.language || 'fr'),
+        _defaultDirection: 'ltr'
+      }]);
       if (query['_translation.sourceCourseId']) return callback(null, h.copies.filter(function(copy) {
         return copy._tenantId === query._tenantId && copy._translation.sourceCourseId === query['_translation.sourceCourseId'];
       }));
@@ -68,21 +73,27 @@ function harness() {
   var filename = path.join(__dirname, '../routes/translation-management/index.js');
   var nativeRequire = createRequire(filename);
   var mocks = {
-    '../../lib/configuration': { getConfig: function() { return 'schemas'; } },
+    '../../lib/configuration': { tempDir: h.tempDir, getConfig: function(key) {
+      if (key === 'outputPlugin') return 'adapt';
+      return 'schemas';
+    } },
     '../../lib/database': { getDatabase: function(callback) { callback(null, h.db); } },
     '../../lib/permissions': {
       ignoreRoute: function() {}, buildResourceString: function(tenant, resource) { return tenant + resource; },
       hasPermission: function(user, action, resource, callback) {
         callback(h.policyError ? new Error('Policy failure') : null,
-          !(action === 'update' && h.writeDenied) && !h.readDenied.some(function(id) { return resource.endsWith(id); }));
+          !(action === 'update' && h.writeDenied) && !(h.outputDenied && resource.includes('/api/output/')) &&
+          !h.readDenied.some(function(id) { return resource.endsWith(id); }));
       }
     },
-    '../../lib/helpers': { hasCoursePermission: function(action, user, tenant, course, callback) {
+    '../../lib/helpers': { slugify: require('../lib/helpers').slugify, hasCoursePermission: function(action, user, tenant, course, callback) {
       callback(h.accessError ? new Error('Access failure') : null, h.denied.indexOf(course._id) === -1);
     } },
     '../../lib/usermanager': { getCurrentUser: function() { return h.user; } },
     '../../lib/logger': { log: function() {} },
-    '../../': function() { return { contentmanager: { _contentSchemas: {},
+    '../../': function() { return { outputmanager: { getOutputPlugin: function(type, callback) {
+      callback(null, h.outputPlugin);
+    } }, contentmanager: { _contentSchemas: {},
       getContentPlugin: function(type, callback) { callback(null, { hasPermission: function(action, user, tenant, record, done) {
         done(null, !h.pluginDenied);
       } }); } } }; },
@@ -104,16 +115,168 @@ function harness() {
   }, { filename: filename });
   var app = express(); app.use(express.json()); app.use(module.exports);
   h.list = function(tenant, id) { return request(app).get('/translation-management/' + (tenant || 'tenant') + '/' + (id || SOURCE)); };
+  h.versions = function(id) { return request(app).get('/translation-management/tenant/' + (id || SOURCE) + '/output-versions'); };
+  h.output = function(body, id) { return request(app).post('/translation-management/tenant/' + (id || SOURCE) + '/output').send(body); };
   h.compare = function(id) { return request(app).get('/translation-management/tenant/' + SOURCE + '/' + (id || COPY) + '/changes'); };
+  h.report = function(id) { return request(app).get('/translation-management/tenant/' + SOURCE + '/' + (id || COPY) + '/import-issues'); };
   h.update = function(body) { return request(app).post('/translation-management/tenant/' + SOURCE + '/' + COPY + '/field').send(body); };
-  h.save = function(id) {
+  h.save = function(id, issues) {
     return baseline.save(h.collection, id || COPY, baseline.prepare({ version: 1, courseId: SOURCE, sourceLanguage: 'en',
-      snapshot: SNAPSHOT, warnings: [], fields: [field('Original')] }));
+      snapshot: SNAPSHOT, warnings: [], fields: [field('Original')] }, issues));
   };
   return h;
 }
 
 describe('linked translation management routes', function() {
+  it('rechecks access and translation freshness after building and removes failed jobs', async function() {
+    var temp = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'adapt-output-recheck-test-'));
+    var h = harness(temp); h.denied = [PRIVATE]; var folder;
+    h.outputPlugin = { publish: function(id, mode, req, res, callback, options) {
+      folder = path.join(temp, 'schemas', 'adapt_framework', 'courses', 'tenant', 'multilingual-' + options.workId);
+      var file = path.join(folder, 'download.zip');
+      fs.writeFileSync(file, 'package');
+      h.snapshot = CHANGED;
+      callback(null, { filename: file });
+    } };
+    try {
+      var response = await h.output({ kind: 'publish', mode: 'combined', ids: [SOURCE, COPY] });
+      assert.strictEqual(response.status, 409);
+      assert.strictEqual(await fsExtra.pathExists(folder), false);
+      assert(response.body.message.includes('changed'));
+    } finally {
+      await fsExtra.remove(temp);
+    }
+  });
+
+  it('authorizes and generates isolated combined or separate packages for selected versions', async function() {
+    var temp = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'adapt-output-route-test-'));
+    var h = harness(temp); h.denied = [PRIVATE]; var calls = [];
+    function build(kind, id, callback, options) {
+      calls.push({ kind: kind, id: id, options: options });
+      var dir = kind === 'publish' ?
+        path.join(temp, 'schemas', 'adapt_framework', 'courses', 'tenant', 'multilingual-' + options.workId) :
+        path.join(temp, 'schemas', 'multilingual-output', options.workId);
+      var filename = path.join(dir, kind === 'publish' ? 'download.zip' : 'export.zip');
+      fs.writeFileSync(filename, kind + ':' + id);
+      callback(null, { filename: filename });
+    }
+    h.outputPlugin = {
+      publish: function(id, mode, req, res, callback, options) { build('publish', id, callback, options); },
+      export: function(id, req, res, callback, options) { build('export', id, callback, options); }
+    };
+    function binary(response, done) {
+      var chunks = [];
+      response.on('data', function(chunk) { chunks.push(chunk); });
+      response.on('end', function() { done(null, Buffer.concat(chunks)); });
+      response.on('error', done);
+    }
+    try {
+      var combined = await h.output({ kind: 'publish', mode: 'combined', ids: [COPY, SOURCE] }, COPY).buffer(true).parse(binary);
+      assert.strictEqual(combined.status, 200);
+      assert.match(combined.headers['content-disposition'], /filename="french_langs\.zip"/);
+      assert.strictEqual(combined.body.toString(), 'publish:' + COPY);
+      assert.deepStrictEqual(calls[0].options.multilingual.map(function(item) { return item.id; }), [COPY, SOURCE]);
+      calls.length = 0;
+      var separate = await h.output({ kind: 'export', mode: 'separate', ids: [SOURCE, COPY] }).buffer(true).parse(binary);
+      assert.strictEqual(separate.status, 200);
+      assert.match(separate.headers['content-disposition'], /filename="source-export_langs\.zip"/);
+      assert.strictEqual(calls.length, 2);
+      assert.notStrictEqual(calls[0].options.workId, calls[1].options.workId);
+      var names = await new Promise(function(resolve, reject) {
+        require('yauzl').fromBuffer(separate.body, { lazyEntries: true }, function(error, zip) {
+          if (error) return reject(error);
+          var entries = [];
+          zip.on('entry', function(entry) { entries.push(entry.fileName); zip.readEntry(); });
+          zip.on('error', reject);
+          zip.on('end', function() { resolve(entries); });
+          zip.readEntry();
+        });
+      });
+      assert.deepStrictEqual(names.sort(), ['french-export-fr-' + COPY + '.zip', 'source-export-en-' + SOURCE + '.zip']);
+      calls.length = 0; h.outputDenied = true;
+      assert.strictEqual((await h.output({ kind: 'publish', mode: 'combined', ids: [SOURCE, COPY] })).status, 403);
+      assert.strictEqual(calls.length, 0);
+      h.outputDenied = false;
+      assert.strictEqual((await h.output({ kind: 'publish', mode: 'combined', ids: [SOURCE, PRIVATE] })).status, 409);
+      assert.strictEqual((await h.output({ kind: 'publish', mode: 'combined', ids: [SOURCE, SOURCE] })).status, 400);
+      assert.strictEqual(calls.length, 0);
+    } finally {
+      await fsExtra.remove(temp);
+    }
+  });
+
+  it('finds accessible ready output versions from either course, including stale warnings', async function() {
+    var h = harness(); h.denied = [PRIVATE]; h.snapshot = CHANGED;
+    for (var id of [SOURCE, COPY]) {
+      var response = await h.versions(id);
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.headers['cache-control'], 'no-store');
+      assert.deepStrictEqual(response.body.versions.map(function(item) { return item.id; }), [SOURCE, COPY]);
+      assert.strictEqual(response.body.versions[0].original, true);
+      assert.strictEqual(response.body.versions[0].language, 'en');
+      assert.strictEqual(response.body.versions[1].sourceChanged, true);
+      assert(!JSON.stringify(response.body).includes(PRIVATE));
+    }
+    h.warnings = [{ code: 'unmapped' }];
+    assert.strictEqual((await h.versions()).body.versions[1].sourceChanged, null);
+  });
+
+  it('requires access to both the opened and original course and excludes unavailable versions', async function() {
+    var h = harness(); h.denied = [SOURCE];
+    assert.deepStrictEqual((await h.versions(COPY)).body.versions, []);
+    h.denied = [COPY]; assert.strictEqual((await h.versions(COPY)).status, 403);
+    h.denied = []; h.readDenied = [PRIVATE];
+    assert(!JSON.stringify((await h.versions()).body).includes(PRIVATE));
+    h.readDenied = [SOURCE]; assert.deepStrictEqual((await h.versions(COPY)).body.versions, []);
+    h.readDenied = [];
+    h.denied = [PRIVATE]; h.copies[0]._translation.status = 'copying';
+    assert.deepStrictEqual((await h.versions()).body.versions, []);
+    h.copies[0]._translation.status = 'ready'; h.language = 'de';
+    assert.deepStrictEqual((await h.versions()).body.versions, []);
+    h.language = 'fr'; h.sourceLanguage = 'invalid_language';
+    assert.strictEqual((await h.versions()).status, 422);
+    h.sourceLanguage = 'en'; h.inventoryError = true;
+    assert.strictEqual((await h.versions()).status, 500);
+  });
+
+  it('retains and exports the historical issue report with mapped IDs and spreadsheet-safe text', async function() {
+    var h = harness();
+    var issues = [{ fieldId: FIELD, recordType: 'course', recordId: SOURCE, location: [], path: ['body'],
+      source: '=SUM(1,1)', target: '@danger',
+      expected: { tags: ['<p>'], tokens: ['{{name}}'], attributeTokens: [] },
+      actual: { tags: [], tokens: [], attributeTokens: [] } }];
+    await h.save(COPY, issues); h.denied = [PRIVATE]; h.warnings = [{ code: 'unmapped' }];
+    var list = await h.list();
+    assert.strictEqual(list.body.translations[0].importIssueCount, 1);
+    var report = await h.report();
+    assert.strictEqual(report.status, 200);
+    assert.strictEqual(report.headers['cache-control'], 'no-store');
+    assert(report.headers['content-disposition'].includes(COPY));
+    var rows = require('../lib/fullCourseTranslationImport').csvRows(report.text);
+    assert.strictEqual(rows[1][3], COPY);
+    assert.strictEqual(rows[1][6], "'=SUM(1,1)");
+    assert.strictEqual(rows[1][7], "'@danger");
+    assert.strictEqual(rows[1][8], '<p>');
+    assert.strictEqual(rows[1][10], '{{name}}');
+    h.readDenied = [COPY]; assert.strictEqual((await h.report()).status, 403);
+    h.readDenied = [SOURCE]; assert.strictEqual((await h.report()).status, 403);
+    h.readDenied = []; h.copies[0]._translation.sourceCourseId = PRIVATE;
+    assert.strictEqual((await h.report()).status, 404);
+  });
+
+  it('treats new and legacy completed statuses as editable linked translations', async function() {
+    var h = harness(); await h.save(); h.denied = [PRIVATE];
+    h.snapshot = CHANGED; h.value = 'Changed source';
+    for (var status of ['ready', 'awaiting_review', 'reviewed']) {
+      h.copies[0]._translation.status = status;
+      var list = await h.list();
+      assert.strictEqual(list.body.translations[0].status, 'ready');
+      var comparison = await h.compare();
+      assert.strictEqual(comparison.status, 200);
+      assert.strictEqual(comparison.body.canUpdate, true);
+    }
+  });
+
   it('requires access to the source and each copy without exposing private metadata', async function() {
     var h = harness(); await h.save(); h.denied = [PRIVATE];
     var result = await h.list();

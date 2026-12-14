@@ -20,6 +20,7 @@ define(function(require){
       this.settings.preferencesKey = 'dashboard';
       this.initUserPreferences();
       this.initEventListeners();
+      this.loadLanguages();
       this.initPaging();
     },
 
@@ -28,9 +29,11 @@ define(function(require){
       this._onResize = _.debounce(this.onResize, 250).bind(this);
 
       this.listenTo(Origin, {
-        'window:resize dashboard:refresh': this._onResize,
+        'window:resize': this._onResize,
+        'dashboard:refresh': function() { this._onResize(); this.loadLanguages(); },
         'dashboard:dashboardSidebarView:filterBySearch': function(text) { this.doFilter(text) },
         'dashboard:dashboardSidebarView:filterByTags': function(tags) { this.doFilter(null, tags) },
+        'dashboard:dashboardSidebarView:filterByLanguage': function(language) { this.doFilter(null, null, true, language); },
         'dashboard:sort:asc': function() { this.doSort('asc'); },
         'dashboard:sort:desc': function() { this.doSort('desc'); },
         'dashboard:sort:updated': function() { this.doSort('updated'); }
@@ -50,7 +53,7 @@ define(function(require){
 
       this.doLayout(prefs.layout);
       this.doSort(prefs.sort, false);
-      this.doFilter(prefs.search, prefs.tags, false);
+      this.doFilter(prefs.search || '', prefs.tags || [], false, prefs.language || '');
       // set relevant filters as selected
       $("a[data-callback='dashboard:layout:" + prefs.layout + "']").addClass('selected');
       $("a[data-callback='dashboard:sort:" + prefs.sort + "']").addClass('selected');
@@ -76,18 +79,22 @@ define(function(require){
         this.resizeTimer = -1;
       }
       // we need to load one course first to check page size
+      this.initializingPaging = true;
       this.pageSize = 1;
       this.resetCollection(function(collection) {
         var containerHeight = $(window).height()-this.$el.offset().top;
         var containerWidth = this.$('.projects-inner').width();
         var itemHeight = $('.project-list-item').outerHeight(true);
         var itemWidth = $('.project-list-item').outerWidth(true);
-        var columns = Math.floor(containerWidth/itemWidth);
-        var rows = Math.floor(containerHeight/itemHeight);
-        // columns stack nicely, but need to add extra row if it's not a clean split
-        if((containerHeight % itemHeight) > 0) rows++;
-        this.pageSize = columns*rows;
+        if (!itemWidth || !itemHeight) {
+          this.pageSize = 20;
+        } else {
+          var columns = Math.max(1, Math.floor(containerWidth/itemWidth));
+          var rows = Math.max(1, Math.ceil(containerHeight/itemHeight));
+          this.pageSize = columns*rows;
+        }
         // need another reset to get the actual pageSize number of items
+        this.initializingPaging = false;
         this.resetCollection(this.setViewToReady);
       }.bind(this));
     },
@@ -114,6 +121,7 @@ define(function(require){
     },
 
     resetCollection: function(cb) {
+      if (this.collectionRequest) this.collectionRequest.abort();
       this.emptyProjectsContainer();
       this.fetchCount = 0;
       this.shouldStopFetches = false;
@@ -127,9 +135,10 @@ define(function(require){
       }
       this.isCollectionFetching = true;
 
-      this.collection.fetch({
+      this.collectionRequest = this.collection.fetch({
         data: {
           search: _.extend(this.search, { tags: { $all: this.tags } }),
+          language: this.filterLanguage,
           operators : {
             skip: this.fetchCount,
             limit: this.pageSize,
@@ -145,8 +154,31 @@ define(function(require){
 
           this.$('.no-projects').toggleClass('display-none', this.fetchCount > 0);
           if(typeof cb === 'function') cb(collection);
+        }.bind(this),
+        error: function(collection, response) {
+          if (response && response.statusText === 'abort') return;
+          this.isCollectionFetching = false;
+          Origin.Notify.alert({ type: 'error', text: Origin.l10n.t('app.coursefilterloaderror') });
+          this.setViewToReady();
         }.bind(this)
       });
+    },
+
+    loadLanguages: function() {
+      if (this.languageRequest) this.languageRequest.abort();
+      this.languageRequest = $.ajax({ url: this.collection.url + '/languages', type: 'GET', cache: false })
+        .done(function(result) {
+          if (!result || !Array.isArray(result.languages) || result.languages.some(function(language) {
+            return typeof language !== 'string' || language.length > 64 ||
+              !/^[a-z0-9]{1,8}(?:-[a-z0-9]{1,8})*$/.test(language);
+          })) {
+            return Origin.Notify.alert({ type: 'error', text: Origin.l10n.t('app.courselanguagesloaderror') });
+          }
+          Origin.trigger('dashboard:languages:loaded', result.languages);
+        })
+        .fail(function(response, status) {
+          if (status !== 'abort') Origin.Notify.alert({ type: 'error', text: Origin.l10n.t('app.courselanguagesloaderror') });
+        });
     },
 
     doLazyScroll: function(e) {
@@ -181,20 +213,31 @@ define(function(require){
           this.sort = { title: 1 };
       }
       this.setUserPreference('sort', sort);
-      if(fetch !== false) this.resetCollection();
+      if (fetch !== false) {
+        if (this.initializingPaging) this.initPaging();
+        else this.resetCollection();
+      }
     },
 
-    doFilter: function(text, tags, fetch) {
-      text = text || '';
-      this.filterText = text;
-      this.search = this.convertFilterTextToPattern(text);
-      this.setUserPreference('search', text, true);
+    doFilter: function(text, tags, fetch, language) {
+      if (text !== null && text !== undefined) {
+        this.filterText = text;
+        this.search = this.convertFilterTextToPattern(text);
+        this.setUserPreference('search', text, true);
+      }
+      if (tags !== null && tags !== undefined) {
+        this.tags = _.pluck(tags, 'id');
+        this.setUserPreference('tags', tags, true);
+      }
+      if (language !== null && language !== undefined) {
+        this.filterLanguage = language;
+        this.setUserPreference('language', language, true);
+      }
 
-      tags = tags || [];
-      this.tags = _.pluck(tags, 'id');
-      this.setUserPreference('tags', tags, true);
-
-      if(fetch !== false) this.resetCollection();
+      if (fetch !== false) {
+        if (this.initializingPaging) this.initPaging();
+        else this.resetCollection();
+      }
     },
 
     onResize: function() {
@@ -203,6 +246,8 @@ define(function(require){
 
     remove: function() {
       $('.contentPane').off('scroll', this._doLazyScroll);
+      if (this.collectionRequest) this.collectionRequest.abort();
+      if (this.languageRequest) this.languageRequest.abort();
 
       OriginView.prototype.remove.apply(this, arguments);
     }

@@ -11,6 +11,17 @@ define(function(require) {
       .concat([field.recordType, (field.path || []).join('.')]).filter(Boolean).join(' / ');
   }
 
+  function protectedDescription(parts) {
+    parts = parts || {};
+    function values(items) {
+      return items && items.length ? items.join('\n') : text('translationprotectednone');
+    }
+    var attributes = (parts.attributeTokens || []).reduce(function(all, tokens) { return all.concat(tokens); }, []);
+    return text('translationprotectedmarkup') + ':\n' + values(parts.tags) + '\n\n' +
+      text('translationprotectedtokens') + ':\n' + values(parts.tokens) + '\n\n' +
+      text('translationprotectedattributes') + ':\n' + values(attributes);
+  }
+
   return OriginView.extend({
     events: {
       'click .editor-translation-refresh': 'load',
@@ -22,6 +33,11 @@ define(function(require) {
       'click .editor-translation-discard': 'discardDrafts',
       'click .editor-document-translation': 'exportTranslation',
       'click .editor-document-translation-import': 'importTranslation',
+      'click .editor-document-import-anyway': 'importAnyway',
+      'change .editor-document-translation-file': 'clearImportIssues',
+      'input .editor-document-translation-language': 'clearImportIssues',
+      'change .editor-document-translation-direction': 'clearImportIssues',
+      'click .editor-translation-import-report': 'downloadImportReport',
       'click .editor-document-open-translation': 'openTranslation'
     },
 
@@ -65,18 +81,43 @@ define(function(require) {
     },
 
     importTranslation: function() {
+      this.submitTranslation(false);
+    },
+
+    clearImportIssues: function() {
+      this.importReview = null;
+      this.$('.editor-document-import-issues').empty();
+      this.$('.editor-document-import-override').prop('hidden', true);
+      this.$('.editor-document-import-confirm').prop('checked', false);
+    },
+
+    importAnyway: function() {
+      if (!this.$('.editor-document-import-confirm').prop('checked')) {
+        return this.$('.editor-document-status').text(text('translationimportconfirmrequired')).prop('hidden', false);
+      }
+      this.submitTranslation(true);
+    },
+
+    submitTranslation: function(override) {
       if (this.transferBusy || this.saving || this.dirty) return;
       var fileInput = this.$('.editor-document-translation-file')[0];
       var file = fileInput && fileInput.files[0];
       var language = this.$('.editor-document-translation-language').val().trim();
       var direction = this.$('.editor-document-translation-direction').val();
-      if (!file || !/\.(xlf|xliff|json|csv)$/i.test(file.name) || !language || !['ltr', 'rtl'].includes(direction)) {
+      if (!file || !/\.(xlf|xliff|json|csv|docx)$/i.test(file.name) || !language || !['ltr', 'rtl'].includes(direction)) {
         return this.$('.editor-document-status').text(text('translationimportinvalid')).prop('hidden', false);
       }
+      if (override && (!this.importReview || this.importReview.file !== file ||
+          this.importReview.language !== language || this.importReview.direction !== direction)) {
+        this.clearImportIssues();
+        return this.$('.editor-document-status').text(text('translationimportreviewagain')).prop('hidden', false);
+      }
+      this.clearImportIssues();
       var self = this, data = new FormData();
       data.append('file', file);
       data.append('targetLanguage', language);
       data.append('direction', direction);
+      if (override) data.append('allowMissingProtected', 'true');
       this.setTransferBusy(true);
       this.$('.editor-document-status').prop('hidden', true);
       this.$('.editor-document-open-translation').prop('hidden', true);
@@ -98,7 +139,40 @@ define(function(require) {
         if (self.disposed) return;
         self.setTransferBusy(false);
         var body = response.responseJSON || {};
-        self.$('.editor-document-status').text(body.message || text('errorgeneric')).prop('hidden', false);
+        var issues = Array.isArray(body.issues) ? body.issues : [];
+        var errors = Array.isArray(body.errors) ? body.errors.filter(function(error) {
+          return error.indexOf('Formatting, links or placeholders changed for ') !== 0;
+        }) : [];
+        if (issues.length) {
+          self.$('.editor-document-import-issues').html(Handlebars.templates.editorTranslationImportIssues({
+            errors: errors, issues: issues.map(function(issue) {
+              return { location: location(issue) + ' / ' + issue.recordId, source: issue.source, target: issue.target,
+                expected: protectedDescription(issue.expected), actual: protectedDescription(issue.actual),
+                overridable: issue.overridable };
+            })
+          }));
+          if (body.canImportAnyway) {
+            self.importReview = { file: file, language: language, direction: direction };
+            self.$('.editor-document-import-override').prop('hidden', false);
+          }
+        }
+        self.$('.editor-document-status').text(issues.length ? text('translationimportissuesnotice') :
+          body.message || text('errorgeneric')).prop('hidden', false);
+      });
+    },
+
+    downloadImportReport: function(event) {
+      var id = $(event.currentTarget).data('copy-id'), self = this;
+      if (!id || this.transferBusy || this.saving || this.dirty) return;
+      this.setTransferBusy(true);
+      this.transferRequest = exportWord(this.model, {
+        url: this.baseUrl() + '/' + encodeURIComponent(id) + '/import-issues',
+        isDisposed: function() { return self.disposed; },
+        success: function() { self.setTransferBusy(false); },
+        error: function(response) {
+          self.setTransferBusy(false);
+          self.message(response && response.responseJSON && response.responseJSON.message || text('errorgeneric'));
+        }
       });
     },
 
@@ -122,23 +196,22 @@ define(function(require) {
           if (result.isTranslation) return self.message(text('translationopenoriginal'));
           if (!result.translations.length) return self.message(text('translationnone'));
           self.message(result.sourceWarnings ? text('translationwarnings') : '');
-          var statuses = { awaiting_review: 'translationawaitingreview', reviewed: 'translationreviewed',
-            creating: 'translationcreating', failed: 'translationfailed' };
+          var statuses = { creating: 'translationcreating', failed: 'translationfailed' };
           var baselines = { available: 'translationbaselineavailable', missing: 'translationbaselinemissing',
             invalid: 'translationbaselineinvalid' };
           var translations = result.translations.map(function(copy) {
             return { id: copy.id, title: copy.title || text('translationuntitled'),
               language: copy.language || text('translationunknown'),
-              status: text(statuses[copy.status] || 'translationunknown'),
+              status: statuses[copy.status] ? text(statuses[copy.status]) : '',
               freshness: text(copy.sourceChanged === null ? 'translationsourceunknown' :
                 copy.sourceChanged ? 'translationsourcechanged' : 'translationsourceunchanged'),
               baseline: text(baselines[copy.baselineStatus] || 'translationbaselineinvalid'),
+              importIssueCount: copy.status === 'ready' ? copy.importIssueCount : 0,
               canCompare: copy.baselineStatus === 'available' &&
-                (copy.status === 'awaiting_review' || copy.status === 'reviewed') && !result.sourceWarnings };
+                copy.status === 'ready' && !result.sourceWarnings };
           });
           self.$('.editor-translation-list').html(Handlebars.templates.editorTranslationManagementList({
-            translations: translations, languageLabel: text('translationlanguage'),
-            reviewLabel: text('translationreviewstatus')
+            translations: translations, languageLabel: text('translationlanguage')
           }));
           if (self.transferBusy) self.updateDirty();
         }).fail(function(response, status) {
@@ -243,7 +316,7 @@ define(function(require) {
       this.dirty = Object.keys(this.fieldValues || {}).some(function(id) {
         return self.draftValues[id] !== self.fieldValues[id];
       });
-      this.$('.editor-translation-refresh, .editor-translation-open, .editor-translation-compare, .editor-translation-edit-record')
+      this.$('.editor-translation-refresh, .editor-translation-open, .editor-translation-compare, .editor-translation-edit-record, .editor-translation-import-report')
         .prop('disabled', !!this.dirty || !!this.saving || !!this.transferBusy);
       this.$('.translation-management-transfer button').prop('disabled', !!this.dirty || !!this.saving || !!this.transferBusy);
       this.$('.translation-management-transfer input, .translation-management-transfer select, .editor-translation-save-field, .editor-translation-field-value')

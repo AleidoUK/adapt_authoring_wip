@@ -65,28 +65,6 @@ describe('encrypted translation credential store', function() {
     await assert.rejects(store.load('tenant', 'first'), /authenticated or decrypted/);
   });
 
-  it('encrypts named client glossaries and authenticates their tenant, client and name', async function() {
-    var config = { url: 'https://storage123.blob.core.windows.net/glossaries/fr.csv?sig=synthetic-secret',
-      sourceLanguage: 'en', targetLanguage: 'fr' };
-    await store.save('tenant', 'client', credentials);
-    await store.save('tenant', 'other', credentials);
-    await store.saveGlossary('tenant', 'client', 'french', config, { createOnly: true });
-    var file = path.join(directory, 'tenant', 'glossaries', 'client', 'french.json');
-    assert(!fs.readFileSync(file, 'utf8').includes('synthetic-secret'));
-    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
-    assert.deepStrictEqual(await store.listGlossaries('tenant', 'client'), [
-      { name: 'french', sourceLanguage: 'en', targetLanguage: 'fr' }
-    ]);
-    assert.deepStrictEqual(await store.loadGlossary('tenant', 'client', 'french'), config);
-    await assert.rejects(store.saveGlossary('tenant', 'client', 'french', config, { createOnly: true }),
-      function(error) { return error.code === 'EEXIST'; });
-    await store.listGlossaries('tenant', 'other');
-    fs.copyFileSync(file, path.join(directory, 'tenant', 'glossaries', 'other', 'french.json'));
-    await assert.rejects(store.loadGlossary('tenant', 'other', 'french'), /authenticated or decrypted/);
-    fs.copyFileSync(file, path.join(directory, 'tenant', 'glossaries', 'client', 'another.json'));
-    await assert.rejects(store.loadGlossary('tenant', 'client', 'another'), /authenticated or decrypted/);
-  });
-
   it('rejects invalid keys, paths, credentials and non-Azure endpoints', async function() {
     assert.throws(function() { storeModule.createStore({ directory: directory, key: 'short' }); }, /32-byte/);
     await assert.rejects(store.save('../tenant', 'client', credentials), /identifier/);

@@ -58,12 +58,10 @@ define(function(require) {
       var self = this, button = this.$('.editor-common-sidebar-ai-translate');
       if (button.length && Origin.constants && Origin.constants.enableAITranslation === true) {
         this.aiStatusRequest = $.ajax({
-          url: 'ai-translation/' + encodeURIComponent(Origin.sessionModel.get('tenantId')) + '/clients',
+          url: 'ai-translation/' + encodeURIComponent(Origin.sessionModel.get('tenantId')) + '/availability',
           type: 'GET', cache: false
         }).done(function() {
           if (!self.disposed) button.prop('hidden', false);
-        }).fail(function(response) {
-          if (!self.disposed && [401, 403, 404].indexOf(response.status) === -1) button.prop('hidden', false);
         });
       }
     },

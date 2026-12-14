@@ -45,6 +45,11 @@ describe('full-course translation export formats', function() {
     assert.strictEqual(rows[0].target, '');
   });
 
+  it('places the CSV source and target columns side by side after the escape indicator', function() {
+    var header = exporter.generate(inventory(), 'csv').split('\r\n')[0];
+    assert(header.endsWith('"source_escaped","source","target"'));
+  });
+
   it('preserves CRLF and rejects text that XML cannot represent', function() {
     var data = inventory();
     data.fields[0].value = 'First\r\nSecond';

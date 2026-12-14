@@ -72,6 +72,14 @@ describe('full-course translation source baselines', function() {
     assert(db.records.has(COPY + ':manifest'));
   });
 
+  it('persists import issues with the baseline and detects an inconsistent issue count', async function() {
+    var db = collection(), issues = [{ fieldId: 'one', source: 'Hello {{name}}', target: 'XXX' }];
+    await baseline.save(db, COPY, baseline.prepare(inventory([field('one', 'Hello {{name}}')]), issues));
+    assert.deepStrictEqual((await baseline.load(db, COPY)).importIssues, issues);
+    db.records.get(COPY + ':manifest').importIssueCount = 0;
+    await assert.rejects(baseline.load(db, COPY), /inconsistent/);
+  });
+
   it('identifies changed, moved, added and removed fields without guessing missing baselines', function() {
     var old = inventory([field('a', 'Before'), field('b', 'Same', [{ id: 'old' }]), field('c', 'Removed')]);
     var current = inventory([field('b', 'Same', [{ id: 'new' }]), field('a', 'After'), field('d', 'Added')]);
@@ -85,5 +93,18 @@ describe('full-course translation source baselines', function() {
     assert.deepStrictEqual(baseline.changes(old, inserted).map(function(item) { return item.type; }), ['added']);
     assert.throws(function() { baseline.changes(null, current); }, /does not belong/);
     assert.throws(function() { baseline.changes(old, inventory([field('a', '1'), field('a', '2')])); }, /duplicate/);
+  });
+
+  it('reports an omitted inactive extension field only after it becomes active', function() {
+    var before = inventory([field('title', 'Title')]);
+    var current = inventory([field('title', 'Title'), field('help', 'Help')]);
+    current.inactiveExtensionFields = ['help'];
+    assert.deepStrictEqual(baseline.changes(before, current), []);
+    var legacy = inventory(current.fields);
+    assert.deepStrictEqual(baseline.changes(legacy, current), []);
+    current.inactiveExtensionFields = [];
+    assert.deepStrictEqual(baseline.changes(before, current).map(function(change) {
+      return [change.type, change.current.id];
+    }), [['added', 'help']]);
   });
 });

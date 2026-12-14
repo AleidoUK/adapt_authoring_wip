@@ -14,23 +14,22 @@ const logger = require('../../../lib/logger');
 const usermanager = require('../../../lib/usermanager');
 
 const FRAMEWORK_ROOT_DIR = path.join(configuration.tempDir, configuration.getConfig('masterTenantID'), Constants.Folders.Framework);
-let COURSE_DIR;
-let EXPORT_DIR;
-let TENANT_ID;
-let COURSE_ID;
-let OPTIONS = {
-  forceRebuild: true
-};
 
 function exportCourse(pCourseId, request, response, next, options = {}) {
-  self = this;
+  const self = this;
   const currentUser = usermanager.getCurrentUser();
-
-  TENANT_ID = currentUser.tenant._id;
-  COURSE_ID = pCourseId;
-  COURSE_DIR = path.join(FRAMEWORK_ROOT_DIR, Constants.Folders.AllCourses, TENANT_ID, COURSE_ID);
-  EXPORT_DIR = path.join(configuration.tempDir, configuration.getConfig('masterTenantID'), Constants.Folders.Exports, currentUser._id);
-  Object.assign(OPTIONS, options);
+  const TENANT_ID = currentUser.tenant._id;
+  const COURSE_ID = pCourseId;
+  const isolated = options.workId !== undefined;
+  if (isolated && (!/^[a-f0-9]{32}$/.test(options.workId) || options.forceRebuild === false)) {
+    return next(new Error('Invalid isolated export request.'));
+  }
+  const COURSE_DIR = path.join(FRAMEWORK_ROOT_DIR, Constants.Folders.AllCourses, TENANT_ID,
+    isolated ? 'multilingual-' + options.workId : COURSE_ID);
+  const EXPORT_DIR = isolated ? path.join(configuration.tempDir, configuration.getConfig('masterTenantID'),
+    'multilingual-output', options.workId, 'export') :
+    path.join(configuration.tempDir, configuration.getConfig('masterTenantID'), Constants.Folders.Exports, currentUser._id);
+  const OPTIONS = Object.assign({ forceRebuild: true }, options);
 
   async.auto({
     ensureExportDir: ensureExportDir,
@@ -40,174 +39,190 @@ function exportCourse(pCourseId, request, response, next, options = {}) {
     writeCustomStyle: ['writeThemeVariables', writeCustomStyle],
     copyCourseFiles: ['generateLatestBuild', copyCourseFiles]
   }, async.apply(zipExport, next));
-}
 
-// creates the EXPORT_DIR if it isn't there
-function ensureExportDir(exportDirEnsured) {
-  fs.ensureDir(EXPORT_DIR, exportDirEnsured);
-}
+  // creates the EXPORT_DIR if it isn't there
+  function ensureExportDir(exportDirEnsured) {
+    fs.ensureDir(EXPORT_DIR, exportDirEnsured);
+  }
 
-function generateLatestBuild(results, courseBuilt) {
-  if(!OPTIONS.forceRebuild) return courseBuilt();
-  self.publish(COURSE_ID, Constants.Modes.Export, null, null, courseBuilt);
-}
+  function generateLatestBuild(results, courseBuilt) {
+    if(!OPTIONS.forceRebuild) return courseBuilt();
+    const buildOptions = isolated ? { workId: OPTIONS.workId } : {};
+    if (OPTIONS.multilingual !== undefined) buildOptions.multilingual = OPTIONS.multilingual;
+    self.publish(COURSE_ID, Constants.Modes.Export, null, null, courseBuilt, buildOptions);
+  }
 
-/**
-* Copy functions
-*/
+  /**
+  * Copy functions
+  */
 
-// copies relevant files in adapt_framework
-function copyFrameworkFiles(results, filesCopied) {
-  self.generateIncludesForCourse(COURSE_ID, function(error, includes) {
-    if(error) {
-      return filesCopied(error);
-    }
-    const includesRE = new RegExp(includes.map(i => `\/${i}(\/|$)`).join('|'));
-    const excludesRE = new RegExp(/\.git\b|\.DS_Store|\/node_modules|\/courses\b|\/course\b(?!\.)|\/exports\b/);
-    const pluginsRE = new RegExp('\/components\/|\/extensions\/|\/menu\/|\/theme\/');
-
-    fs.copy(FRAMEWORK_ROOT_DIR, EXPORT_DIR, {
-      filter: function(filePath) {
-        const posixFilePath = filePath.replace(/\\/g, '/');
-        const isIncluded = posixFilePath.search(includesRE) > -1;
-        const isExcluded = posixFilePath.search(excludesRE) > -1;
-        const isPlugin = posixFilePath.search(pluginsRE) > -1;
-        // exclude any matches to excludesRE
-        if(isExcluded) return false;
-        // exclude any plugins not in includes
-        else if(isPlugin) return isIncluded;
-        // include everything else
-        else return true;
+  // copies relevant files in adapt_framework
+  function copyFrameworkFiles(results, filesCopied) {
+    self.generateIncludesForCourse(COURSE_ID, function(error, includes) {
+      if(error) {
+        return filesCopied(error);
       }
-    }, filesCopied);
-  });
-}
+      if (isolated && results.generateLatestBuild && Array.isArray(results.generateLatestBuild.includes)) {
+        includes = Array.from(new Set(includes.concat(results.generateLatestBuild.includes.filter(name =>
+          name !== 'multilingual-' + OPTIONS.workId))));
+      }
+      const includesRE = new RegExp(includes.map(i => `\/${i}(\/|$)`).join('|'));
+      const excludesRE = new RegExp(/\.git\b|\.DS_Store|\/node_modules|\/courses\b|\/course\b(?!\.)|\/exports\b/);
+      const pluginsRE = new RegExp('\/components\/|\/extensions\/|\/menu\/|\/theme\/');
 
-function writeThemeVariables(results, variablesWritten) {
-  self.getCourseJSON(TENANT_ID, COURSE_ID, function(error, data) {
-    if (error) {
-      return variablesWritten(error);
-    }
-    const themeVariables = data.course[0].themeVariables;
-    const themeName = data.config[0]._theme;
-    const destinationFolder = path.join(EXPORT_DIR, 'src', 'theme', themeName);
+      fs.copy(FRAMEWORK_ROOT_DIR, EXPORT_DIR, {
+        filter: function(filePath) {
+          const posixFilePath = filePath.replace(/\\/g, '/');
+          const isIncluded = posixFilePath.search(includesRE) > -1;
+          const isExcluded = posixFilePath.search(excludesRE) > -1;
+          const isPlugin = posixFilePath.search(pluginsRE) > -1;
+          // exclude any matches to excludesRE
+          if(isExcluded) return false;
+          // exclude any plugins not in includes
+          else if(isPlugin) return isIncluded;
+          // include everything else
+          else return true;
+        }
+      }, filesCopied);
+    });
+  }
 
-    if (!themeVariables) {
-      return variablesWritten(null);
-    }
+  function writeThemeVariables(results, variablesWritten) {
+    self.getCourseJSON(TENANT_ID, COURSE_ID, function(error, data) {
+      if (error) {
+        return variablesWritten(error);
+      }
+      const themeVariables = data.course[0].themeVariables;
+      const themeName = data.config[0]._theme;
+      const destinationFolder = path.join(EXPORT_DIR, 'src', 'theme', themeName);
 
-
-    database.getDatabase(function (err, db) {
-      if (err) {
-        return variablesWritten(err);
+      if (!themeVariables) {
+        return variablesWritten(null);
       }
 
-      db.retrieve('themetype', {name: themeName}, {}, function(err, results) {
-        if (err || (results && results.length != 1)) {
+
+      database.getDatabase(function (err, db) {
+        if (err) {
           return variablesWritten(err);
         }
 
-        var theme = results[0];
+        db.retrieve('themetype', {name: themeName}, {}, function(err, results) {
+          if (err || !results || results.length !== 1) {
+            return variablesWritten(err || new Error('Unable to retrieve the course theme.'));
+          }
 
-        self.writeThemeVariables(COURSE_ID, theme, themeVariables, destinationFolder, variablesWritten);
-      });
-    }, configuration.getConfig('dbName'));
-  });
-}
+          var theme = results[0];
 
-function writeCustomStyle(results, styleWritten) {
-  const cm = new contentmanager.ContentManager();
-  cm.getContentPlugin('config', function(error, plugin) {
-    if(error) {
-      return styleWritten(error);
-    }
-    plugin.retrieve({ _courseId: COURSE_ID }, {}, function(error, docs) {
+          self.writeThemeVariables(COURSE_ID, theme, themeVariables, destinationFolder, variablesWritten);
+        });
+      }, configuration.getConfig('dbName'));
+    });
+  }
+
+  function writeCustomStyle(results, styleWritten) {
+    const cm = new contentmanager.ContentManager();
+    cm.getContentPlugin('config', function(error, plugin) {
       if(error) {
         return styleWritten(error);
       }
-      if(docs.length !== 1) {
-        return styleWritten(new Error(`Failed to find course '${COURSE_ID}'`));
-      }
-      const customLessDir = path.join(EXPORT_DIR, 'src', 'theme', docs[0]._theme);
-      self.writeCustomStyle(TENANT_ID, COURSE_ID, customLessDir, styleWritten);
-    });
-  });
-}
-
-// uses the metadata list to include only relevant plugin files
-function copyCustomPlugins(results, filesCopied) {
-  const src = path.join(FRAMEWORK_ROOT_DIR, Constants.Folders.Source);
-  const dest = path.join(EXPORT_DIR, Constants.Folders.Plugins);
-  _.each(metadata.pluginIncludes, function iterator(plugin) {
-    const pluginDir = path.join(src, plugin.folder, plugin.name);
-    fs.copy(pluginDir, path.join(dest, plugin.name), function(err) {
-      if (err) logger.log('error', err);
-    });
-  });
-  filesCopied();
-}
-
-// copies everything in the course folder
-function copyCourseFiles(results, filesCopied) {
-  const source = path.join(COURSE_DIR, Constants.Folders.Build, Constants.Folders.Course);
-  const dest = path.join(EXPORT_DIR, Constants.Folders.Source, Constants.Folders.Course);
-  fs.ensureDir(dest, function(error) {
-    if (error) {
-      return filesCopied(error);
-    }
-    fs.copy(source, dest, filesCopied);
-  });
-}
-
-// copies used assets directly from the data folder
-function copyAssets(results, assetsCopied) {
-  const dest = path.join(EXPORT_DIR, Constants.Folders.Assets);
-  fs.ensureDir(dest, function(error) {
-    if (error) {
-      return assetsCopied(error);
-    }
-    async.each(Object.keys(metadata.assets), function iterator(assetKey, doneIterator) {
-      const oldId = metadata.assets[assetKey].oldId;
-      assetmanager.retrieveAsset({ _id:oldId }, function(error, results) {
+      plugin.retrieve({ _courseId: COURSE_ID }, {}, function(error, docs) {
         if(error) {
-          return doneIterator(error);
+          return styleWritten(error);
         }
-        filestorage.getStorage(results[0].repository, function gotStorage(error, storage) {
-          const srcPath = storage.resolvePath(results[0].path);
-          const destPath = path.join(dest, assetKey);
-          fs.copy(srcPath, destPath, doneIterator);
-        });
+        if(docs.length !== 1) {
+          return styleWritten(new Error(`Failed to find course '${COURSE_ID}'`));
+        }
+        const customLessDir = path.join(EXPORT_DIR, 'src', 'theme', docs[0]._theme);
+        self.writeCustomStyle(TENANT_ID, COURSE_ID, customLessDir, styleWritten);
       });
-    }, assetsCopied);
-  });
-}
-
-/**
-* post-processing
-*/
-
-function zipExport(next, error, results) {
-  if(error) {
-    return next(error);
+    });
   }
-  const archive = archiver('zip');
-  const output = fs.createWriteStream(EXPORT_DIR +  '.zip');
 
-  output.on('close', async.apply(cleanUpExport, next));
-  archive.on('error', async.apply(cleanUpExport, next));
-  archive.on('warning', error => logger.log('warn', error));
-  archive.pipe(output);
-  archive.glob('**/*', { cwd: path.join(EXPORT_DIR), pattern: '*', dot: true });
-  archive.finalize();
-}
+  // uses the metadata list to include only relevant plugin files
+  function copyCustomPlugins(results, filesCopied) {
+    const src = path.join(FRAMEWORK_ROOT_DIR, Constants.Folders.Source);
+    const dest = path.join(EXPORT_DIR, Constants.Folders.Plugins);
+    _.each(metadata.pluginIncludes, function iterator(plugin) {
+      const pluginDir = path.join(src, plugin.folder, plugin.name);
+      fs.copy(pluginDir, path.join(dest, plugin.name), function(err) {
+        if (err) logger.log('error', err);
+      });
+    });
+    filesCopied();
+  }
 
-// remove the EXPORT_DIR, if there is one
-function cleanUpExport(next, exportError) {
-  fs.remove(EXPORT_DIR, function(removeError) {
-    const error = exportError || removeError;
-    if(error) logger.log('error', error);
-    next(error);
-  });
+  // copies everything in the course folder
+  function copyCourseFiles(results, filesCopied) {
+    const source = path.join(COURSE_DIR, Constants.Folders.Build, Constants.Folders.Course);
+    const dest = path.join(EXPORT_DIR, Constants.Folders.Source, Constants.Folders.Course);
+    fs.ensureDir(dest, function(error) {
+      if (error) {
+        return filesCopied(error);
+      }
+      fs.copy(source, dest, filesCopied);
+    });
+  }
+
+  // copies used assets directly from the data folder
+  function copyAssets(results, assetsCopied) {
+    const dest = path.join(EXPORT_DIR, Constants.Folders.Assets);
+    fs.ensureDir(dest, function(error) {
+      if (error) {
+        return assetsCopied(error);
+      }
+      async.each(Object.keys(metadata.assets), function iterator(assetKey, doneIterator) {
+        const oldId = metadata.assets[assetKey].oldId;
+        assetmanager.retrieveAsset({ _id:oldId }, function(error, results) {
+          if(error) {
+            return doneIterator(error);
+          }
+          filestorage.getStorage(results[0].repository, function gotStorage(error, storage) {
+            const srcPath = storage.resolvePath(results[0].path);
+            const destPath = path.join(dest, assetKey);
+            fs.copy(srcPath, destPath, doneIterator);
+          });
+        });
+      }, assetsCopied);
+    });
+  }
+
+  /**
+  * post-processing
+  */
+
+  function zipExport(next, error, results) {
+    if(error) {
+      return next(error);
+    }
+    const archive = archiver('zip');
+    const output = fs.createWriteStream(EXPORT_DIR +  '.zip');
+    let completed = false;
+    function finish(error) {
+      if (completed) return;
+      completed = true;
+      if (error) {
+        archive.abort();
+        output.destroy();
+      }
+      cleanUpExport(next, error);
+    }
+    output.on('close', () => finish());
+    output.on('error', finish);
+    archive.on('error', finish);
+    archive.on('warning', error => isolated ? finish(error) : logger.log('warn', error));
+    archive.pipe(output);
+    archive.glob('**/*', { cwd: path.join(EXPORT_DIR), pattern: '*', dot: true });
+    archive.finalize();
+  }
+
+  // remove the EXPORT_DIR, if there is one
+  function cleanUpExport(next, exportError) {
+    fs.remove(EXPORT_DIR, function(removeError) {
+      const error = exportError || removeError;
+      if(error) logger.log('error', error);
+      next(error, isolated && !error ? { filename: EXPORT_DIR + '.zip' } : undefined);
+    });
+  }
 }
 
 module.exports = exportCourse;

@@ -6,10 +6,11 @@ var express = require('express');
 var request = require('supertest');
 var createRequire = require('module').createRequire;
 var realStore = require('../lib/translationCredentialStore');
+var glossary = require('../lib/translationGlossary');
 
 function harness() {
   var h = { user: { _id: 'user', tenant: { _id: 'tenant' } }, enabled: true, allowed: true,
-    readAllowed: true, courseAllowed: true, admin: false, clients: [], saves: [], translations: [],
+    readAllowed: true, courseAllowed: true, admin: true, clients: [], saves: [], translations: [],
     glossaries: [], glossarySaves: [] };
   h.jobs = {
     start: async function(course, owner, language) {
@@ -71,11 +72,33 @@ function harness() {
       callback(null, { conn: { db: { collection: function() { return {}; } } } });
     } },
     '../../lib/translationJobs': { createStore: function() { return h.jobs; } },
+    '../../lib/translationGlossary': {
+      parseUpload: glossary.parseUpload,
+      createStore: function() { return {
+        list: async function() { return h.glossaries; },
+        load: async function(client, name) {
+          if (h.missingGlossary) throw Object.assign(new Error('missing'), { statusCode: 404 });
+          return { name: name, sourceLanguage: 'en', targetLanguage: 'fr', terms: [],
+            revision: 'a'.repeat(32) };
+        },
+        save: async function(client, name, config, revision) {
+          config = glossary.validateConfig(config);
+          h.glossarySaves.push({ client: client, name: name, config: config, revision: revision });
+          if (h.exists && revision === null) throw Object.assign(new Error('exists'), { statusCode: 409 });
+          return Object.assign({ name: name, revision: 'a'.repeat(32) }, config);
+        },
+        remove: async function(client, name, revision) {
+          h.glossaryRemoved = { client: client, name: name, revision: revision };
+        }
+      }; }
+    },
     '../../lib/contentmanager': { errors: { ContentPermissionError: PermissionError } },
     '../../': function() { return { contentmanager: { getContentPlugin: function(type, callback) { callback(null, plugin); } } }; },
     '../../lib/translationCredentialStore': {
       validate: realStore.validate,
-      createStore: function() { return {
+      createStore: function() {
+        if (h.storeUnavailable) throw new Error('Encryption key unavailable');
+        return {
         list: async function(tenant) { assert.strictEqual(tenant, 'tenant'); return h.clients; },
         load: async function(tenant, client) {
           if (h.missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -83,16 +106,6 @@ function harness() {
         },
         save: async function(tenant, client, config, options) {
           h.saves.push({ tenant: tenant, client: client, config: config, options: options });
-          if (h.exists && options.createOnly) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
-        },
-        listGlossaries: async function(tenant, client) { return h.glossaries; },
-        loadGlossary: async function(tenant, client, name) {
-          if (h.missingGlossary) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-          return { url: 'https://storage123.blob.core.windows.net/container/fr.csv?sig=synthetic-secret',
-            sourceLanguage: 'en', targetLanguage: 'fr' };
-        },
-        saveGlossary: async function(tenant, client, name, config, options) {
-          h.glossarySaves.push({ tenant: tenant, client: client, name: name, config: config, options: options });
           if (h.exists && options.createOnly) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
         }
       }; }
@@ -104,7 +117,7 @@ function harness() {
     require: function(name) { return Object.prototype.hasOwnProperty.call(mocks, name) ? mocks[name] : nativeRequire(name); }
   }, { filename: filename });
   var app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '5mb' }));
   app.use(function(req, res, next) {
     if (!h.checkDomain) return next();
     var context = require('domain').create();
@@ -112,6 +125,7 @@ function harness() {
     context.run(next);
   });
   app.use(module.exports);
+  h.availability = function() { return request(app).get('/ai-translation/tenant/availability'); };
   h.get = function() { return request(app).get('/ai-translation/tenant/clients'); };
   h.save = function(body) { return request(app).post('/ai-translation/tenant/clients/client').send(body); };
   h.run = function(body) { return request(app).post('/ai-translation/tenant/course/course').send(body); };
@@ -121,21 +135,45 @@ function harness() {
   h.saveGlossary = function(body) {
     return request(app).post('/ai-translation/tenant/clients/client/glossaries/french').send(body);
   };
+  h.parseGlossary = function(body) { return request(app).post('/ai-translation/tenant/clients/client/glossary-import').send(body); };
+  h.deleteGlossary = function(body) { return request(app).delete('/ai-translation/tenant/clients/client/glossaries/french').send(body); };
+  h.getGlossary = function() { return request(app).get('/ai-translation/tenant/clients/client/glossaries/french'); };
   return h;
 }
 
 describe('AI translation client configuration route', function() {
   var credentials = { key: 'synthetic-key', endpoint: 'https://test.cognitiveservices.azure.com', region: 'westus' };
 
+  it('restricts availability and all translation operations to Super Admins', async function() {
+    var h = harness(); h.admin = false;
+    var body = { client: 'client', targetLanguage: 'fr', direction: 'ltr', consent: true };
+    var results = await Promise.all([
+      h.availability(), h.get(), h.save({ replace: false, credentials: credentials }),
+      h.getGlossaries(), h.getGlossary(), h.saveGlossary({ revision: null, glossary: {} }),
+      h.parseGlossary({ csvBase64: Buffer.from('source,target\ncat,chat').toString('base64') }),
+      h.deleteGlossary({ confirmed: true, revision: 'a'.repeat(32) }),
+      h.run(body), h.jobStatus(), h.recover({ jobId: 'a'.repeat(32), confirmed: true })
+    ]);
+    results.forEach(function(response) { assert.strictEqual(response.status, 403); });
+    assert.strictEqual(h.translations.length, 0);
+    assert.strictEqual(h.saves.length, 0);
+    assert.strictEqual(h.glossarySaves.length, 0);
+    h.admin = true;
+    h.storeUnavailable = true;
+    assert.strictEqual((await h.availability()).status, 200);
+    assert.strictEqual((await h.get()).status, 500);
+    h.enabled = false;
+    assert.strictEqual((await h.availability()).status, 404);
+  });
+
   it('restricts listing to authorized users and reports only client names', async function() {
     var h = harness(); h.clients = ['client'];
     var response = await h.get();
     assert.strictEqual(response.status, 200);
     assert.deepStrictEqual(response.body.clients, ['client']);
-    assert.strictEqual(response.body.canManage, false);
+    assert.strictEqual(response.body.canManage, true);
     assert(!JSON.stringify(response.body).includes('synthetic-key'));
     assert.strictEqual(response.headers['cache-control'], 'no-store');
-    h.admin = true; assert.strictEqual((await h.get()).body.canManage, true);
     h.user = null; assert.strictEqual((await h.get()).status, 401);
     h = harness(); h.user.tenant._id = 'other'; assert.strictEqual((await h.get()).status, 401);
     h = harness(); h.enabled = false; assert.strictEqual((await h.get()).status, 404);
@@ -144,6 +182,7 @@ describe('AI translation client configuration route', function() {
 
   it('only lets administrators add or explicitly replace valid client credentials', async function() {
     var h = harness(), input = { replace: false, credentials: credentials };
+    h.admin = false;
     assert.strictEqual((await h.save(input)).status, 403);
     assert.strictEqual(h.saves.length, 0);
     h.admin = true;
@@ -194,21 +233,29 @@ describe('AI translation client configuration route', function() {
     assert.strictEqual((await first).status, 202);
   });
 
-  it('only lets administrators save glossary links and exposes language metadata without URLs', async function() {
-    var h = harness(), input = { replace: false, glossary: {
-      url: 'https://storage123.blob.core.windows.net/container/fr.csv?sig=synthetic-secret',
-      sourceLanguage: 'en', targetLanguage: 'fr'
+  it('only lets administrators import, edit and delete glossary terms', async function() {
+    var h = harness(), input = { revision: null, glossary: {
+      sourceLanguage: 'en', targetLanguage: 'fr',
+      terms: [{ source: 'cat', target: 'chat', keepCapitalization: false }]
     } };
+    h.admin = false;
     assert.strictEqual((await h.saveGlossary(input)).status, 403);
     h.admin = true;
     var response = await h.saveGlossary(input);
-    assert.strictEqual(response.status, 201);
-    assert(!JSON.stringify(response.body).includes('synthetic-secret'));
-    assert.strictEqual(h.glossarySaves[0].options.createOnly, true);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(h.glossarySaves[0].revision, null);
     h.exists = true;
     assert.strictEqual((await h.saveGlossary(input)).status, 409);
-    input.glossary.url = 'https://evil.example/secret';
+    input.glossary.terms[0].keepCapitalization = 'bad';
     assert.strictEqual((await h.saveGlossary(input)).status, 422);
+    response = await h.parseGlossary({ csvBase64: Buffer.from('source,target,keep_capitalization\ncat,Chat,false').toString('base64') });
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.body.terms[0].keepCapitalization, false);
+    assert.strictEqual((await h.parseGlossary({ csvBase64: Buffer.from('source,target\ncat,').toString('base64') })).status, 422);
+    assert.strictEqual((await h.getGlossary()).status, 200);
+    assert.strictEqual((await h.deleteGlossary({ confirmed: false, revision: 'a'.repeat(32) })).status, 400);
+    assert.strictEqual((await h.deleteGlossary({ confirmed: true, revision: 'a'.repeat(32) })).status, 200);
+    assert.strictEqual(h.glossaryRemoved.name, 'french');
     h.glossaries = [{ name: 'french', sourceLanguage: 'en', targetLanguage: 'fr' }];
     response = await h.getGlossaries();
     assert.deepStrictEqual(response.body.glossaries, h.glossaries);
@@ -232,10 +279,20 @@ describe('AI translation client configuration route', function() {
     assert.strictEqual((await h.run(body)).status, 400);
   });
 
+  it('accepts a 2 MB CSV through the upload endpoint and rejects a larger one', async function() {
+    var h = harness(), prefix = 'source,target\ncat,chat';
+    var csv = prefix + ' '.repeat(2 * 1024 * 1024 - Buffer.byteLength(prefix));
+    var response = await h.parseGlossary({ csvBase64: Buffer.from(csv).toString('base64') });
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.body.terms[0].target, 'chat');
+    response = await h.parseGlossary({ csvBase64: Buffer.from(csv + ' ').toString('base64') });
+    assert.strictEqual(response.status, 422);
+  });
+
   it('limits job details to the owner and recovery to administrators with an explicit confirmation', async function() {
     var h = harness();
     h.job = { jobId: 'a'.repeat(32), ownerId: 'user', status: 'running', phase: 'copying',
-      copyId: 'private-copy', stale: true, targetLanguage: 'fr' };
+      copyId: 'private-copy', stale: false, targetLanguage: 'fr' };
     var response = await h.jobStatus();
     assert.strictEqual(response.body.job.copyId, 'private-copy');
     assert.strictEqual(response.body.job.canRecover, false);
@@ -243,8 +300,10 @@ describe('AI translation client configuration route', function() {
     response = await h.jobStatus();
     assert.strictEqual(response.body.job.copyId, undefined);
     assert.strictEqual(response.body.job.targetLanguage, undefined);
+    h.admin = false;
     assert.strictEqual((await h.recover({ jobId: h.job.jobId, confirmed: true })).status, 403);
     h.admin = true;
+    h.job.stale = true;
     assert.strictEqual((await h.jobStatus()).body.job.canRecover, true);
     assert.strictEqual((await h.recover({ jobId: h.job.jobId, confirmed: false })).status, 400);
     assert.strictEqual((await h.recover({ jobId: h.job.jobId, confirmed: true })).status, 200);

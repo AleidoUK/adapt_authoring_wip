@@ -1,12 +1,17 @@
 // LICENCE https://github.com/adaptlearning/adapt_authoring/blob/master/LICENSE
 var server = module.exports = require('express')();
 var async = require('async');
+var archiver = require('archiver');
+var crypto = require('crypto');
+var fs = require('fs-extra');
+var path = require('path');
 var configuration = require('../../lib/configuration');
 var database = require('../../lib/database');
 var permissions = require('../../lib/permissions');
 var usermanager = require('../../lib/usermanager');
 var logger = require('../../lib/logger');
 var helpers = require('../../lib/helpers');
+var Constants = require('../../lib/outputmanager').Constants;
 var origin = require('../../');
 var inventory = require('../../lib/fullCourseTranslationInventory');
 var baseline = require('../../lib/fullCourseTranslationBaseline');
@@ -14,6 +19,7 @@ var targets = require('../../lib/fullCourseTranslationTargets');
 var translationImport = require('../../lib/fullCourseTranslationImport');
 var translationUpdate = require('../../lib/fullCourseTranslationUpdate');
 var resolutions = require('../../lib/fullCourseTranslationResolution');
+var isReadyTranslation = require('../../lib/fullCourseCopy').isReadyTranslation;
 
 permissions.ignoreRoute(/^\/translation-management\/?.*$/);
 
@@ -109,6 +115,32 @@ function mapLimit(items, mapper) {
   });
 }
 
+async function describeTranslation(ctx, copy, current) {
+  var metadata = copy._translation || {};
+  if (String(metadata.sourceCourseId) !== ctx.sourceId) throw new Error('Translation relationship changed.');
+  var copyId = String(copy._id);
+  var configs = await call(ctx.db, 'retrieve', 'config', { _courseId: copy._id }, { jsonOnly: true, fields: '_defaultLanguage' });
+  if (!Array.isArray(configs)) throw new Error('Invalid translation configuration.');
+  var manifest = await ctx.baselines.findOne({ _id: copyId + ':manifest' });
+  var baselineStatus = !manifest ? 'missing' :
+    String(manifest.sourceCourseId) === ctx.sourceId && manifest.sourceSnapshot === metadata.sourceSnapshot ?
+      'available' : 'invalid';
+  var sourceChanged = current.warnings.length || !/^[a-f0-9]{64}$/.test(metadata.sourceSnapshot || '') ?
+    null : metadata.sourceSnapshot !== current.snapshot;
+  if (sourceChanged === false) {
+    var start = resolutions.prefix(copyId);
+    var attempted = resolutions.attemptPrefix(copyId);
+    if (await ctx.baselines.findOne({ _id: { $gte: start, $lt: start + 'g' } }) ||
+        await ctx.baselines.findOne({ _id: { $gte: attempted, $lt: attempted + 'g' } })) sourceChanged = null;
+  }
+  return { id: copyId, title: typeof copy.title === 'string' ? copy.title : '',
+    language: configs.length === 1 && typeof configs[0]._defaultLanguage === 'string' ? configs[0]._defaultLanguage : null,
+    status: isReadyTranslation(metadata.status) ? 'ready' : metadata.status,
+    baselineStatus: baselineStatus, sourceChanged: sourceChanged,
+    importIssueCount: baselineStatus === 'available' && Number.isSafeInteger(manifest.importIssueCount) &&
+      manifest.importIssueCount > 0 ? manifest.importIssueCount : 0 };
+}
+
 server.get('/translation-management/:tenant/:sourceId', function(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   context(req).then(async function(ctx) {
@@ -122,32 +154,245 @@ server.get('/translation-management/:tenant/:sourceId', function(req, res) {
     })).filter(Boolean);
     if (!visible.length) return res.json({ success: true, isTranslation: false, translations: [] });
     var current = await sourceInventory(ctx);
-    var translations = await mapLimit(visible, async function(copy) {
-      var metadata = copy._translation || {};
-      if (String(metadata.sourceCourseId) !== ctx.sourceId) throw new Error('Translation relationship changed.');
-      var copyId = String(copy._id);
-      var configs = await call(ctx.db, 'retrieve', 'config', { _courseId: copy._id }, { jsonOnly: true, fields: '_defaultLanguage' });
-      if (!Array.isArray(configs)) throw new Error('Invalid translation configuration.');
-      var manifest = await ctx.baselines.findOne({ _id: copyId + ':manifest' });
-      var baselineStatus = !manifest ? 'missing' :
-        String(manifest.sourceCourseId) === ctx.sourceId && manifest.sourceSnapshot === metadata.sourceSnapshot ?
-          'available' : 'invalid';
-      var sourceChanged = current.warnings.length || !/^[a-f0-9]{64}$/.test(metadata.sourceSnapshot || '') ?
-        null : metadata.sourceSnapshot !== current.snapshot;
-      if (sourceChanged === false) {
-        var start = resolutions.prefix(copyId);
-        var attempted = resolutions.attemptPrefix(copyId);
-        if (await ctx.baselines.findOne({ _id: { $gte: start, $lt: start + 'g' } }) ||
-            await ctx.baselines.findOne({ _id: { $gte: attempted, $lt: attempted + 'g' } })) sourceChanged = null;
-      }
-      return { id: copyId, title: typeof copy.title === 'string' ? copy.title : '',
-        language: configs.length === 1 && typeof configs[0]._defaultLanguage === 'string' ? configs[0]._defaultLanguage : null,
-        status: metadata.status, baselineStatus: baselineStatus, sourceChanged: sourceChanged };
-    });
+    var translations = await mapLimit(visible, function(copy) { return describeTranslation(ctx, copy, current); });
     translations.sort(function(a, b) {
       return (a.title || '').localeCompare(b.title || '') || a.id.localeCompare(b.id);
     });
     res.json({ success: true, isTranslation: false, sourceWarnings: current.warnings.length > 0, translations: translations });
+  }).catch(function(error) { sendError(res, error); });
+});
+
+async function outputVersions(req) {
+    var opened = await context(req);
+    var sourceId = opened.source._translation && String(opened.source._translation.sourceCourseId);
+    if (sourceId && /^[a-f0-9]{24}$/i.test(sourceId) &&
+        !await canRead(opened.user, opened.tenant, sourceId)) return { ctx: opened, versions: [] };
+    var ctx = sourceId ? await context({ params: { tenant: opened.tenant, sourceId: sourceId } }) : opened;
+    if (ctx.source._translation) throw failure(409, 'The original course is not available.');
+    var candidates = await call(ctx.db, 'retrieve', 'course',
+      { _tenantId: ctx.tenant, '_translation.sourceCourseId': ctx.sourceId }, { jsonOnly: true });
+    if (!Array.isArray(candidates)) throw new Error('Invalid translation records.');
+    var copies = (await mapLimit(candidates, async function(copy) {
+      if (!copy._translation || String(copy._translation.sourceCourseId) !== ctx.sourceId ||
+          !isReadyTranslation(copy._translation.status)) return null;
+      if (!await canRead(ctx.user, ctx.tenant, String(copy._id))) return null;
+      return await targetLanguageMatches(ctx, copy) ? copy : null;
+    })).filter(Boolean);
+    if (!copies.length) return { ctx: ctx, versions: [] };
+    var configs = await call(ctx.db, 'retrieve', 'config', { _courseId: ctx.source._id }, { jsonOnly: true });
+    if (!Array.isArray(configs) || configs.length !== 1 ||
+        typeof configs[0]._defaultLanguage !== 'string' ||
+        !['ltr', 'rtl'].includes(configs[0]._defaultDirection)) {
+      throw failure(422, 'The original course has an invalid language configuration.');
+    }
+    try {
+      if (!Intl.getCanonicalLocales(configs[0]._defaultLanguage).length) throw new RangeError();
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      throw failure(422, 'The original course has an invalid language configuration.');
+    }
+    var current = await sourceInventory(ctx);
+    var translations = await mapLimit(copies, async function(copy) {
+      var details = await describeTranslation(ctx, copy, current);
+      return { id: details.id, title: details.title, language: details.language,
+        direction: copy._translation.direction, original: false, sourceChanged: details.sourceChanged };
+    });
+    translations.sort(function(a, b) { return a.title.localeCompare(b.title) || a.id.localeCompare(b.id); });
+    var versions = [{ id: ctx.sourceId, title: typeof ctx.source.title === 'string' ? ctx.source.title : '',
+      language: configs[0]._defaultLanguage, direction: configs[0]._defaultDirection, original: true }]
+      .concat(translations);
+    return { ctx: ctx, versions: versions, openedTitle: opened.source.title };
+}
+
+server.get('/translation-management/:tenant/:sourceId/output-versions', function(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  outputVersions(req).then(function(result) {
+    res.json({ success: true, versions: result.versions });
+  }).catch(function(error) { sendError(res, error); });
+});
+
+function archivePackages(filename, packages) {
+  return new Promise(function(resolve, reject) {
+    var output = fs.createWriteStream(filename), archive = archiver('zip'), finished = false;
+    function fail(error) {
+      if (finished) return;
+      finished = true;
+      archive.abort();
+      output.destroy();
+      reject(error);
+    }
+    output.on('error', fail);
+    archive.on('error', fail);
+    archive.on('warning', fail);
+    output.on('close', function() {
+      if (finished) return;
+      finished = true;
+      resolve();
+    });
+    archive.pipe(output);
+    packages.forEach(function(item) { archive.file(item.filename, { name: item.name }); });
+    archive.finalize();
+  });
+}
+
+server.post('/translation-management/:tenant/:sourceId/output', function(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  var jobs = [];
+  var disconnected = false;
+  res.on('close', function() { disconnected = true; });
+  async function cleanup() {
+    for (var job of jobs) {
+      try { await fs.remove(job); }
+      catch (error) { logger.log('error', 'Could not remove output job: ' + error.message); }
+    }
+  }
+  async function allocate(tenant) {
+    var workId = crypto.randomBytes(16).toString('hex');
+    var parent = path.join(configuration.tempDir, configuration.getConfig('masterTenantID'),
+      Constants.Folders.Framework, Constants.Folders.AllCourses, tenant);
+    var outputParent = path.join(configuration.tempDir, configuration.getConfig('masterTenantID'), 'multilingual-output');
+    await fs.ensureDir(parent);
+    await fs.ensureDir(outputParent);
+    var folder = path.join(outputParent, workId);
+    await fs.mkdir(folder);
+    jobs.push(folder);
+    var buildFolder = path.join(parent, 'multilingual-' + workId);
+    await fs.mkdir(buildFolder);
+    jobs.push(buildFolder);
+    return { id: workId, folder: folder, buildFolder: buildFolder };
+  }
+  async function authorize(ctx, selected, kind) {
+    for (var version of selected) {
+      if (!await canRead(ctx.user, ctx.tenant, version.id)) throw failure(403, 'You are not permitted to read a selected course.');
+      if (kind === 'publish') {
+        var resource = permissions.buildResourceString(ctx.tenant, '/api/output/adapt/publish/' + version.id);
+        if (!await call(permissions, 'hasPermission', String(ctx.user._id), 'read', resource)) {
+          throw failure(403, 'You are not permitted to publish a selected course.');
+        }
+      } else if (!await call(helpers, 'hasCoursePermission', '', String(ctx.user._id), ctx.tenant, { _id: version.id })) {
+        throw failure(403, 'You are not permitted to export a selected course.');
+      }
+    }
+  }
+  (async function() {
+    var body = req.body || {};
+    if (!['publish', 'export'].includes(body.kind) || !['combined', 'separate'].includes(body.mode) ||
+        !Array.isArray(body.ids) || !body.ids.length ||
+        body.ids.some(function(id) { return typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id); }) ||
+        new Set(body.ids.map(function(id) { return id.toLowerCase(); })).size !== body.ids.length) {
+      throw failure(400, 'Select one or more valid course languages.');
+    }
+    if (configuration.getConfig('outputPlugin') !== 'adapt') {
+      throw failure(422, 'This output plugin does not support multilingual packages.');
+    }
+    var available = await outputVersions(req);
+    var selected = body.ids.map(function(id) {
+      return available.versions.find(function(version) { return version.id === id; });
+    });
+    if (selected.some(function(version) { return !version; })) {
+      throw failure(409, 'A selected language is unavailable. Refresh the selection.');
+    }
+    await authorize(available.ctx, selected, body.kind);
+    var plugin = await call(origin().outputmanager, 'getOutputPlugin', 'adapt');
+    var groups = body.mode === 'combined' ? [selected] : selected.map(function(version) { return [version]; });
+    var packages = [];
+    for (var group of groups) {
+      var job = await allocate(available.ctx.tenant);
+      var options = { workId: job.id };
+      if (group.length > 1) options.multilingual = group.map(function(version) {
+        return { id: version.id, language: version.language, direction: version.direction };
+      });
+      var result = await new Promise(function(resolve, reject) {
+        function done(error, data) { if (error) reject(error); else resolve(data); }
+        if (body.kind === 'publish') plugin.publish(group[0].id, Constants.Modes.Publish, null, null, done, options);
+        else plugin.export(group[0].id, null, null, done, options);
+      });
+      if (!result || typeof result.filename !== 'string' ||
+          path.dirname(result.filename) !== (body.kind === 'publish' ? job.buildFolder : job.folder)) {
+        throw new Error('Output package location is invalid.');
+      }
+      var packageName = helpers.slugify(group[0].title) || 'course';
+      if (body.kind === 'export') packageName += '-export';
+      packages.push({ filename: result.filename,
+        name: packageName + '-' + group[0].language + '-' + group[0].id + '.zip' });
+    }
+    var latest = await outputVersions(req);
+    if (selected.some(function(version) {
+      return !latest.versions.some(function(item) {
+        return item.id === version.id && item.language === version.language && item.direction === version.direction &&
+          (version.original || version.sourceChanged !== false || item.sourceChanged === false);
+      });
+    })) throw failure(409, 'A selected language changed while the package was being generated.');
+    await authorize(latest.ctx, selected, body.kind);
+    var download = packages[0].filename;
+    if (packages.length > 1) {
+      var bundle = await allocate(available.ctx.tenant);
+      download = path.join(bundle.folder, 'packages.zip');
+      await archivePackages(download, packages);
+    }
+    if (disconnected || res.destroyed) throw new Error('The output download was cancelled.');
+    var downloadName = helpers.slugify(available.openedTitle) || 'course';
+    if (body.kind === 'export') downloadName += '-export';
+    res.download(download, downloadName + '_langs.zip', function(error) {
+      if (error) {
+        logger.log('error', 'Output download failed: ' + error.message);
+        if (!res.headersSent) res.status(500).json({ success: false, message: 'The output could not be downloaded.' });
+        else res.destroy(error);
+      }
+      cleanup();
+    });
+  })().catch(async function(error) {
+    await cleanup();
+    if (disconnected || res.destroyed) {
+      logger.log('error', 'Multilingual output ended after the client disconnected: ' + (error.message || error));
+      return;
+    }
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    logger.log('error', 'Multilingual output failed: ' + (error.message || error));
+    res.status(500).json({ success: false, message: 'The output could not be generated. Please try again or contact an administrator.' });
+  });
+});
+
+function reportCell(value) {
+  value = String(value == null ? '' : value);
+  if (/^[\t\r\n]/.test(value) || /^\s*[=+\-@]/.test(value)) value = "'" + value;
+  return '"' + value.replace(/"/g, '""') + '"';
+}
+
+server.get('/translation-management/:tenant/:sourceId/:copyId/import-issues', function(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  context(req).then(async function(ctx) {
+    if (ctx.source._translation) throw failure(422, 'Open the original course to access the import report.');
+    var copyId = req.params.copyId;
+    if (!await canRead(ctx.user, ctx.tenant, copyId)) throw failure(403, 'You are not permitted to read this translation.');
+    var copies = await call(ctx.db, 'retrieve', 'course', { _id: copyId, _tenantId: ctx.tenant }, { jsonOnly: true });
+    if (!Array.isArray(copies) || copies.length !== 1 || !copies[0]._translation ||
+        String(copies[0]._translation.sourceCourseId) !== ctx.sourceId) throw failure(404, 'Translation not found.');
+    if (!isReadyTranslation(copies[0]._translation.status)) throw failure(409, 'This translation copy is incomplete.');
+    var saved = await baseline.load(ctx.baselines, copyId);
+    if (!saved || saved.courseId !== ctx.sourceId || saved.snapshot !== copies[0]._translation.sourceSnapshot) {
+      throw failure(409, 'The saved import report is unavailable.');
+    }
+    var mappings = targets.mappingFor(copies[0]);
+    var rows = [['reason', 'source_record_type', 'source_record_id', 'translated_record_id',
+      'source_location', 'field_path', 'source_at_import', 'translation_at_import',
+      'expected_markup', 'imported_markup', 'expected_text_tokens', 'imported_text_tokens',
+      'expected_attribute_tokens', 'imported_attribute_tokens']];
+    (saved.importIssues || []).forEach(function(issue) {
+      var copiedId = mappings.get(issue.recordType + ':' + issue.recordId);
+      if (!copiedId) throw failure(409, 'An import report field cannot be mapped to the translated course.');
+      function attributeTokens(parts) {
+        return parts.attributeTokens.reduce(function(all, tokens) { return all.concat(tokens); }, []).join('\n');
+      }
+      rows.push(['Missing formatting, links or placeholders', issue.recordType, issue.recordId, copiedId,
+        JSON.stringify(issue.location), JSON.stringify(issue.path), issue.source, issue.target,
+        issue.expected.tags.join('\n'), issue.actual.tags.join('\n'),
+        issue.expected.tokens.join('\n'), issue.actual.tokens.join('\n'),
+        attributeTokens(issue.expected), attributeTokens(issue.actual)]);
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="translation-import-issues-' + copyId + '.csv"');
+    res.send('\uFEFF' + rows.map(function(row) { return row.map(reportCell).join(','); }).join('\r\n') + '\r\n');
   }).catch(function(error) { sendError(res, error); });
 });
 
@@ -160,7 +405,7 @@ async function comparison(ctx, copyId) {
     if (!Array.isArray(copies) || copies.length !== 1) throw failure(404, 'Translation not found.');
     var metadata = copies[0]._translation;
     if (!metadata || String(metadata.sourceCourseId) !== ctx.sourceId) throw failure(404, 'Translation not found.');
-    if (metadata.status !== 'awaiting_review' && metadata.status !== 'reviewed') {
+    if (!isReadyTranslation(metadata.status)) {
       throw failure(409, 'This translation copy is incomplete and cannot be compared.');
     }
     var previous = await baseline.load(ctx.baselines, copyId);
@@ -219,7 +464,7 @@ server.get('/translation-management/:tenant/:sourceId/:copyId/changes', function
   context(req).then(async function(ctx) {
     var result = await comparison(ctx, req.params.copyId);
     if (!result.baselineAvailable) return res.json({ success: true, baselineAvailable: false });
-    var editable = result.copy._translation.status === 'awaiting_review' &&
+    var editable = isReadyTranslation(result.copy._translation.status) &&
       result.previous.sourceLanguage === result.current.sourceLanguage &&
       await targetLanguageMatches(ctx, result.copy) &&
       await canUpdate(ctx.user, ctx.tenant, req.params.copyId);
@@ -243,7 +488,7 @@ server.post('/translation-management/:tenant/:sourceId/:copyId/field', function(
     }
     var result = await comparison(ctx, copyId);
     if (!result.baselineAvailable) throw failure(409, 'The original source baseline is unavailable.');
-    if (result.copy._translation.status !== 'awaiting_review' ||
+    if (!isReadyTranslation(result.copy._translation.status) ||
         result.previous.sourceLanguage !== result.current.sourceLanguage ||
         !await targetLanguageMatches(ctx, result.copy)) {
       throw failure(409, 'This translation cannot be updated from the comparison.');

@@ -40,6 +40,16 @@ function harness() {
     conn: { db: { collection: function() { return {}; } } },
     retrieve: function(type, query, options, callback) {
       if (typeof options === 'function') callback = options;
+      if (h.dashboardMode && type === 'config' && (query._defaultLanguage || query._courseId && query._courseId.$in)) {
+        h.dashboardConfigQuery = query;
+        if (h.dashboardConfigError) return callback(new Error('Config query failed'));
+        return callback(null, h.dashboardConfigs || []);
+      }
+      if (query['_translation.sourceCourseId']) {
+        h.dashboardQuery = query;
+        if (h.dashboardError) return callback(new Error('Dashboard query failed'));
+        return callback(null, h.dashboardCopies || []);
+      }
       if (query._id && query._id !== 'course') {
         return callback(null, copy((h.created[type] || []).filter(function(item) { return item._id === query._id; })));
       }
@@ -97,6 +107,12 @@ function harness() {
     '../../../lib/contentmanager': { ContentPlugin: ContentPlugin, errors: { ContentPermissionError: Error } },
     '../../../lib/database': { getDatabase: function(callback) { callback(null, db); } },
     '../../../lib/usermanager': app.usermanager,
+    '../../../lib/helpers': Object.assign({}, nativeRequire('../../../lib/helpers'), {
+      hasCoursePermission: function(action, user, tenant, course, callback) {
+        if (h.dashboardMode) return callback(null, !(h.dashboardDenied || []).includes(String(course._id)));
+        return nativeRequire('../../../lib/helpers').hasCoursePermission(action, user, tenant, course, callback);
+      }
+    }),
     '../../../lib/permissions': {
       createPolicy: function(id, callback) {
         callback(h.failPolicy ? new Error('Policy failed') : null, {});
@@ -104,8 +120,11 @@ function harness() {
       addStatement: function(policy, actions, resource, effect, callback) {
         callback(h.failStatement ? new Error('Statement failed') : null);
       },
-      buildResourceString: function() { return 'course-resource'; },
-      hasPermission: function(user, action, resource, callback) { callback(null, h.canCreate !== false); }
+      buildResourceString: function(tenant, resource) { return tenant + resource; },
+      hasPermission: function(user, action, resource, callback) {
+        callback(null, h.canCreate !== false &&
+          !(h.dashboardPolicyDenied || []).some(function(id) { return resource.endsWith(id); }));
+      }
     },
     '../../../lib/configuration': { getConfig: function() { return 'master'; } },
     '../../../lib/fullCourseTranslationInventory': { build: async function() {
@@ -114,7 +133,11 @@ function harness() {
         warnings: h.warnings ? [{ code: 'unmapped' }] : [] }, h.inventory || {});
     } },
     '../../../lib/fullCourseTranslationBaseline': {
-      prepare: function(inventory) { return inventory; },
+      prepare: function(inventory, issues) {
+        assert(issues === undefined || Array.isArray(issues));
+        h.preparedIssues = issues;
+        return inventory;
+      },
       save: async function(collection, id, inventory) {
         h.baselines.push({ id: id, inventory: inventory });
         if (h.failBaseline) throw new Error('Baseline failed');
@@ -134,6 +157,7 @@ function harness() {
     require: function(name) { return Object.prototype.hasOwnProperty.call(mocks, name) ? mocks[name] : nativeRequire(name); }
   }, { filename: filename });
   var realCreate = module.exports.prototype.create;
+  h.CourseContent = module.exports;
   module.exports.prototype.create = function(data, callback) {
     var course = Object.assign(copy(data), { _id: 'new-course' });
     h.created.course = [course];
@@ -153,10 +177,10 @@ function harness() {
       });
     });
   };
-  h.importTranslation = function(text) {
+  h.importTranslation = function(text, override) {
     return new Promise(function(resolve, reject) {
       new module.exports().importTranslationCopy({ sourceCourseId: 'course', format: 'json', text: text,
-        targetLanguage: 'fr', direction: 'ltr' }, function(error, result) {
+        targetLanguage: 'fr', direction: 'ltr', allowMissingProtected: override }, function(error, result) {
         if (error) reject(error); else resolve(result);
       });
     });
@@ -184,10 +208,176 @@ function harness() {
       course.destroy({ _id: 'course' }, function(error, result) { resolve({ error: error, result: result }); });
     });
   };
+  h.dashboard = function(route, query) {
+    return new Promise(function(resolve) {
+      h.dashboardMode = true;
+      module.exports.prototype.retrieve = function(query, options, callback) {
+        h.dashboardFields = options.fields;
+        h.dashboardOptions = options;
+        h.dashboardCourseQuery = query;
+        callback(null, copy(h.dashboardCourses || []));
+      };
+      routes[route]({ body: {}, query: query || {}, user: { _id: 'user' } }, {
+        status: function(status) { this.statusCode = status; return this; },
+        json: function(result) { resolve({ status: this.statusCode, result: result }); }
+      }, function() {});
+    });
+  };
   return h;
 }
 
 describe('full-course copy page references', function() {
+  it('registers editor-only translation metadata on the generated course database schema', async function() {
+    var mongoose = require('mongoose');
+    var MongooseDB = require('../lib/dml/mongoose');
+    var definition = JSON.parse(fs.readFileSync(path.join(__dirname, '../plugins/content/course/model.schema')));
+    delete definition.properties._translation;
+    var registered, schemaPath;
+    var app = { contentmanager: { addContentSchema: function(name, schema) { registered = schema; } } };
+    var filename = path.join(__dirname, '../lib/contentmanager.js');
+    var nativeRequire = createRequire(filename);
+    var managerModule = { exports: {} };
+    var mocks = {
+      fs: { readFile: function(file, callback) {
+        schemaPath = file;
+        callback(null, JSON.stringify(definition));
+      } },
+      './configuration': { tempDir: '/runtime', getConfig: function() { return 'master'; } }
+    };
+    vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
+      module: managerModule, exports: managerModule.exports, app: app,
+      require: function(name) { return Object.prototype.hasOwnProperty.call(mocks, name) ? mocks[name] : nativeRequire(name); }
+    }, { filename: filename });
+    var base = managerModule.exports.ContentPlugin.prototype;
+    var plugin = new (harness().CourseContent)();
+    plugin.getSchemaPath = base.getSchemaPath;
+    assert.throws(function() {
+      plugin.prepareDatabaseSchema({ properties: { _translation: { type: 'string' } } });
+    }, /incompatible translation metadata/);
+    var db = new MongooseDB();
+    db.conn = mongoose.createConnection();
+    db._models = {};
+    db.addModel = function(name, schema, callback) {
+      db.importSchema('http://localhost/system/' + name + '.schema', schema, function(error, imported) {
+        if (error) return callback(error);
+        db.addSchema(name, imported);
+        callback(null, imported);
+      });
+    };
+    try {
+      await new Promise(function(resolve, reject) {
+        base.onDatabaseCreated.call(plugin, db, function(error) { if (error) reject(error); else resolve(); });
+      });
+      assert.strictEqual(schemaPath, '/runtime/master/adapt_framework/src/core/schema/course.model.schema');
+      assert.strictEqual(registered.properties._translation, undefined);
+      var metadata = { sourceCourseId: 'original', status: 'ready',
+        idMap: [{ type: 'course', sourceId: 'original', copiedId: 'copy' }] };
+      var course = new (db.getModel('course'))({ _translation: metadata });
+      assert.deepStrictEqual(course.toObject()._translation, metadata);
+      assert.strictEqual(course.toJSON({ transform: true, forExport: true })._translation, undefined);
+    } finally {
+      await db.conn.close();
+    }
+  });
+
+  it('includes only the translation target language in both course-list projections', async function() {
+    var h = harness();
+    for (var route of ['/my/course', '/shared/course']) {
+      assert.strictEqual((await h.dashboard(route)).status, 200);
+      var fields = h.dashboardFields.split(' ');
+      assert(fields.includes('_translation.targetLanguage'));
+      assert(!fields.includes('_translation'));
+      assert(!fields.includes('_translation.idMap'));
+    }
+  });
+
+  it('shows an escaped translation language on course tiles without labelling original courses', function() {
+    var handlebars = require('handlebars').create();
+    var strings = require('../routes/lang/en.json');
+    handlebars.registerHelper('t', function(key) { return strings[key]; });
+    handlebars.registerHelper('momentFormat', function() { return ''; });
+    var template = handlebars.compile(fs.readFileSync(
+      path.join(__dirname, '../frontend/src/modules/projects/templates/project.hbs'), 'utf8'));
+    var original = template({ title: 'Original' });
+    var translated = template({ title: 'Copy', _translation: { targetLanguage: 'fr-FR' } });
+    var unsafe = template({ title: 'Copy', _translation: { targetLanguage: '<script>' } });
+    var versions = template({ title: 'Original', translationLanguages: ['es', 'fr-FR'] });
+    assert(!original.includes('project-translation-label'));
+    assert(translated.includes('Translation created for: fr-FR'));
+    assert(/Language versions:\s+es, fr-FR/.test(versions));
+    assert(unsafe.includes('&lt;script&gt;'));
+    assert(!unsafe.includes('<script>'));
+  });
+
+  it('shows only accessible completed language versions on original course tiles', async function() {
+    var h = harness();
+    h.dashboardCourses = [{ _id: 'course', title: 'Source' }];
+    h.dashboardCopies = [
+      { _id: 'fr', _translation: { sourceCourseId: 'course', targetLanguage: 'fr', status: 'ready' } },
+      { _id: 'fr2', _translation: { sourceCourseId: 'course', targetLanguage: 'fr', status: 'awaiting_review' } },
+      { _id: 'es', _translation: { sourceCourseId: 'course', targetLanguage: 'es', status: 'reviewed' } },
+      { _id: 'private', _translation: { sourceCourseId: 'course', targetLanguage: 'de', status: 'ready' } },
+      { _id: 'denied', _translation: { sourceCourseId: 'course', targetLanguage: 'it', status: 'ready' } },
+      { _id: 'failed', _translation: { sourceCourseId: 'course', targetLanguage: 'nl', status: 'failed' } }
+    ];
+    h.dashboardDenied = ['private'];
+    h.dashboardPolicyDenied = ['denied'];
+    for (var route of ['/my/course', '/shared/course']) {
+      var result = await h.dashboard(route);
+      assert.strictEqual(result.status, 200);
+      assert.deepStrictEqual(Array.from(result.result[0].translationLanguages), ['es', 'fr']);
+      assert.strictEqual(h.dashboardQuery._tenantId, 'tenant');
+    }
+    h.dashboardError = true;
+    assert.strictEqual((await h.dashboard('/my/course')).status, 500);
+  });
+
+  it('lists only languages belonging to courses in the selected dashboard', async function() {
+    var h = harness();
+    h.dashboardCourses = [{ _id: 'course' }, { _id: 'copy' }];
+    h.dashboardConfigs = [
+      { _defaultLanguage: 'EN' }, { _defaultLanguage: 'fr-FR' },
+      { _defaultLanguage: 'en' }, { _defaultLanguage: '' }
+    ];
+    var mine = await h.dashboard('/my/course/languages');
+    assert.strictEqual(mine.status, 200);
+    assert.deepStrictEqual(Array.from(mine.result.languages), ['en', 'fr-fr']);
+    assert.strictEqual(h.dashboardCourseQuery._tenantId, 'tenant');
+    assert.strictEqual(h.dashboardCourseQuery.createdBy, 'user');
+    assert.deepStrictEqual(Array.from(h.dashboardConfigQuery._courseId.$in), ['course', 'copy']);
+    var shared = await h.dashboard('/shared/course/languages');
+    assert.strictEqual(shared.status, 200);
+    assert.strictEqual(h.dashboardCourseQuery.$or[0]._shareWithUsers, 'user');
+    assert.strictEqual(h.dashboardCourseQuery.$or[1]._isShared, true);
+    h.dashboardConfigError = true;
+    assert.strictEqual((await h.dashboard('/my/course/languages')).status, 500);
+    h.dashboardCourses = [];
+    assert.deepStrictEqual(Array.from((await h.dashboard('/my/course/languages')).result.languages), []);
+  });
+
+  it('filters course languages before pagination and keeps the existing dashboard scope', async function() {
+    var h = harness();
+    h.dashboardConfigs = [{ _courseId: 'copy' }];
+    var result = await h.dashboard('/my/course', {
+      language: 'FR-fr', search: { title: '.*course.*', tags: { $all: ['tag'] } },
+      operators: { skip: 20, limit: 10 }
+    });
+    assert.strictEqual(result.status, 200);
+    assert(h.dashboardConfigQuery._defaultLanguage.test(' fr-FR '));
+    assert(!h.dashboardConfigQuery._defaultLanguage.test('fr'));
+    assert.deepStrictEqual(Array.from(h.dashboardCourseQuery._id.$in), ['copy']);
+    assert.strictEqual(h.dashboardCourseQuery.$and[1].createdBy, 'user');
+    assert.strictEqual(h.dashboardOptions.operators.skip, 20);
+    assert.strictEqual(h.dashboardOptions.operators.limit, 10);
+    result = await h.dashboard('/shared/course', { language: 'fr' });
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(h.dashboardCourseQuery.$and[0].$or[0]._shareWithUsers, 'user');
+    assert.deepStrictEqual(Array.from(h.dashboardCourseQuery._id.$in), ['copy']);
+    assert.strictEqual((await h.dashboard('/my/course', { language: 'fr.*' })).status, 400);
+    h.dashboardConfigError = true;
+    assert.strictEqual((await h.dashboard('/my/course', { language: 'fr' })).status, 500);
+  });
+
   it('remaps forward, nested and menu references without changing the source or asset associations', async function() {
     var h = harness(), original = copy(h.source);
     var response = await h.run();
@@ -257,7 +447,7 @@ describe('full-course copy page references', function() {
         assert.strictEqual(h.inventoryCalls, 5);
         assert.strictEqual(h.baselines[0].id, 'new-course');
         assert.strictEqual(h.created.course[0].title, 'Traduit');
-        assert.strictEqual(h.created.course[0]._translation.status, 'awaiting_review');
+        assert.strictEqual(h.created.course[0]._translation.status, 'ready');
         assert.strictEqual(h.source.course[0].title, 'Original');
       } finally {
         azure.translate = original;
@@ -267,10 +457,13 @@ describe('full-course copy page references', function() {
     it('validates an import before creating and applies it to the copied records', async function() {
       var h = harness();
       h.source.component[0].properties.body = '<a href="#/id/page-a">Read</a>';
+      h.source.component[0].properties.feedback = '{{_globals._extensions._tutor.hideFeedback}}';
       h.inventory = { version: 1, courseId: 'course', sourceLanguage: 'en', fields: [
         { id: 'title', recordType: 'course', recordId: 'course', location: [], path: ['title'], value: 'Original' },
         { id: 'body', recordType: 'component', recordId: 'splash', location: [], path: ['properties', 'body'],
-          value: '<a href="#/id/page-a">Read</a>' }
+          value: '<a href="#/id/page-a">Read</a>' },
+        { id: 'feedback', recordType: 'component', recordId: 'splash', location: [],
+          path: ['properties', 'feedback'], value: '{{_globals._extensions._tutor.hideFeedback}}' }
       ] };
       var file = JSON.parse(require('../lib/fullCourseTranslationExport').generate(
         Object.assign({ warnings: [], snapshot: 'a'.repeat(64) }, h.inventory), 'json'));
@@ -284,10 +477,49 @@ describe('full-course copy page references', function() {
       assert.strictEqual(h.inventoryCalls, 4);
       assert.strictEqual(h.baselines[0].inventory.fields[0].value, 'Original');
       assert.strictEqual(h.created.course[0].title, 'Titre');
-      assert.strictEqual(h.created.course[0]._translation.status, 'awaiting_review');
+      assert.strictEqual(h.created.course[0]._translation.status, 'ready');
       var newPage = h.created.contentobject.find(function(page) { return page._extensions; });
       assert.strictEqual(h.created.component[0].properties.body, '<a href="#/id/' + newPage._id + '">Lire</a>');
+      assert.strictEqual(h.created.component[0].properties.feedback, '{{_globals._extensions._tutor.hideFeedback}}');
       assert.strictEqual(h.source.course[0].title, 'Original');
+    });
+
+    it('saves confirmed import issues and applies the supplied text to the linked copy', async function() {
+      var h = harness();
+      h.source.course[0].title = 'Hello {{name}}';
+      h.inventory = { version: 1, courseId: 'course', sourceLanguage: 'en', fields: [
+        { id: 'title', recordType: 'course', recordId: 'course', location: [], path: ['title'], value: 'Hello {{name}}' }
+      ] };
+      var file = JSON.parse(require('../lib/fullCourseTranslationExport').generate(
+        Object.assign({ warnings: [], snapshot: 'a'.repeat(64) }, h.inventory), 'json'));
+      file.fields[0].target = 'XXX';
+      await assert.rejects(h.importTranslation(JSON.stringify(file)), /placeholders/);
+      assert(!h.created.course);
+      h.inventoryCalls = 0;
+      await h.importTranslation(JSON.stringify(file), true);
+      assert.strictEqual(h.created.course[0].title, 'XXX');
+      assert.strictEqual(h.created.course[0]._translation.status, 'ready');
+      assert.strictEqual(h.preparedIssues.length, 1);
+      assert.strictEqual(h.preparedIssues[0].target, 'XXX');
+      assert.strictEqual(h.source.course[0].title, 'Hello {{name}}');
+    });
+
+    it('records inactive globals in the baseline only when they were included in the import', async function() {
+      for (var legacy of [false, true]) {
+        var h = harness();
+        h.source.course[0]._globals = { _extensions: { _help: { label: 'Help' } } };
+        h.inventory = { version: 1, courseId: 'course', sourceLanguage: 'en', inactiveExtensionFields: ['help'], fields: [
+          { id: 'title', recordType: 'course', recordId: 'course', location: [], path: ['title'], value: 'Original' },
+          { id: 'help', recordType: 'course', recordId: 'course', location: [],
+            path: ['_globals', '_extensions', '_help', 'label'], value: 'Help' }
+        ] };
+        var source = Object.assign({ warnings: [], snapshot: 'a'.repeat(64) }, h.inventory);
+        if (legacy) source.inactiveExtensionFields = [];
+        var file = JSON.parse(require('../lib/fullCourseTranslationExport').generate(source, 'json'));
+        file.fields.forEach(function(field) { field.target = field.source; });
+        await h.importTranslation(JSON.stringify(file));
+        assert.strictEqual(h.baselines[0].inventory.fields.some(function(field) { return field.id === 'help'; }), legacy);
+      }
     });
 
     it('authorizes and checks the source inventory before and after creating a linked copy', async function() {
@@ -295,7 +527,7 @@ describe('full-course copy page references', function() {
       var result = await h.translate();
       assert.strictEqual(h.inventoryCalls, 3);
       assert.strictEqual(result.course._id, 'new-course');
-      assert.strictEqual(h.created.course[0]._translation.status, 'awaiting_review');
+      assert.strictEqual(h.created.course[0]._translation.status, 'ready');
       assert.strictEqual(h.created.config[0]._defaultLanguage, 'fr');
       assert.strictEqual(h.created.course[0]._isShared, false);
     });

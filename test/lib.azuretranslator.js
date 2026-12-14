@@ -28,10 +28,10 @@ describe('Azure Translator request client', function() {
           res.resume = function() {};
           res.destroy = function() {};
           callback(res);
-          if (result.status === 200) {
+          if (result.body !== undefined) {
             res.emit('data', Buffer.from(result.body));
-            res.emit('end');
           }
+          res.emit('end');
         });
       };
       return req;
@@ -92,7 +92,38 @@ describe('Azure Translator request client', function() {
       return error.statusCode === 429 && !/synthetic-key|private course text/.test(error.message);
     });
     responseFactory = function() { return { status: 401 }; };
-    await assert.rejects(run(['hello']), /credentials or access/);
+    await assert.rejects(run(['hello']), /HTTP 401, Azure error code unavailable.*Azure response: empty/);
+    responseFactory = function() { return { status: 403, body: JSON.stringify({
+      error: { code: 403001, message: 'synthetic-key private course text' }
+    }) }; };
+    await assert.rejects(run(['hello']), function(error) {
+      return error.statusCode === 502 && /HTTP 403, Azure error code 403001/.test(error.message) &&
+        !/synthetic-key|private course text/.test(error.message);
+    });
+    responseFactory = function() { return { status: 401, body: '{"error":{"code":"401000"}}' }; };
+    await assert.rejects(run(['hello']), /HTTP 401, Azure error code 401000/);
+    responseFactory = function() { return { status: 403, body: '{"error":{"code":"403001 private course text"}}' }; };
+    await assert.rejects(run(['hello']), /HTTP 403, Azure error code unavailable.*JSON error code without message/);
+    responseFactory = function() { return { status: 403, body: '{"error":{"code":"403","message":"private course text"}}' }; };
+    await assert.rejects(run(['hello']), function(error) {
+      return /Azure response: JSON error message/.test(error.message) && !/private course text/.test(error.message);
+    });
+    responseFactory = function() { return { status: 403, body: JSON.stringify({
+      error: { code: '403', message: 'Access denied due to Virtual Network/Firewall rules.' }
+    }) }; };
+    await assert.rejects(run(['hello']), /virtual network or firewall rules blocked the request/);
+    responseFactory = function() { return { status: 403, body: JSON.stringify({
+      error: { code: '403', message: 'Public access is disabled. Please configure private endpoint.' }
+    }) }; };
+    await assert.rejects(run(['hello']), /public access is disabled and a private endpoint is required/);
+    responseFactory = function() { return { status: 403, body: JSON.stringify({
+      error: { code: 'AuthenticationTypeDisabled', message: 'synthetic-key private course text' }
+    }) }; };
+    await assert.rejects(run(['hello']), function(error) {
+      return /authentication type is disabled/.test(error.message) && !/synthetic-key|private course text/.test(error.message);
+    });
+    responseFactory = function() { return { status: 403, body: 'x'.repeat(16 * 1024 + 1) }; };
+    await assert.rejects(run(['hello']), /Azure response: too large to inspect/);
     responseFactory = function() { return { status: 200, body: '{"invalid":true}' }; };
     await assert.rejects(run(['hello']), /incomplete or mismatched/);
     responseFactory = function() { return { status: 200, body: 'not JSON' }; };

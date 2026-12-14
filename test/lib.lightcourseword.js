@@ -1663,6 +1663,7 @@ describe('mapped Word text round-trip', function() {
         update: function(type, search, delta, callback) { state.updates.push(delta); callback(null, delta); }
       }, polyglot: { t: function(key) { return key; } } };
       var mocks = {
+        path: require('path'), util: require('util'), '../../lib/fullCourseTranslationWord': {},
         fs: { readFileSync: function() { return Buffer.from('upload'); },
           unlink: function(filename, callback) { state.cleaned.push(filename); callback(); } },
         formidable: { IncomingForm: function() {
@@ -1885,6 +1886,9 @@ describe('mapped Word text round-trip', function() {
         '../../': function() { return app; },
         '../../lib/lightcourse/documentGenerator': generator,
         '../../lib/storyboard': {},
+        '../../lib/fullCourseTranslationInventory': {},
+        '../../lib/fullCourseTranslationExport': {},
+        '../../lib/fullCourseTranslationWord': {},
         '../../lib/configuration': {}
       };
       vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../routes/document-export/index.js'), 'utf8'), {

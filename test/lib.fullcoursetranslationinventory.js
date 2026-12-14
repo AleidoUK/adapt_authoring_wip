@@ -2,6 +2,9 @@ var assert = require('assert');
 var fs = require('fs');
 var path = require('path');
 var inventory = require('../lib/fullCourseTranslationInventory');
+var exporter = require('../lib/fullCourseTranslationExport');
+var importer = require('../lib/fullCourseTranslationImport');
+var word = require('../lib/fullCourseTranslationWord');
 
 var text = { type: 'string', translatable: true };
 var rich = '<p>Hello <a href="#/id/page">{{name}}</a></p>';
@@ -171,6 +174,51 @@ describe('full course translation inventory', function() {
     result = await h.build();
     assert(!result.fields.some(function(field) { return field.value === 'Help popup'; }));
     assert(result.fields.some(function(field) { return field.value === 'Help item'; }));
+  });
+
+  it('omits inactive extension globals from every export while accepting earlier exports', async function() {
+    var h = fixture();
+    h.course._extensions._help._isEnabled = false;
+    h.records.component[0]._extensions._help._isEnabled = false;
+    h.course._globals._extensions._help.unusedUnknown = 'Unused plugin metadata';
+    var data = await h.build();
+    assert.deepStrictEqual(data.warnings, []);
+    var inactive = data.fields.find(function(field) { return field.value === 'Help label'; });
+    assert(data.inactiveExtensionFields.includes(inactive.id));
+    for (var format of ['json', 'csv', 'xliff']) {
+      var file = importer.parse(format, exporter.generate(data, format));
+      assert(!file.fields.some(function(field) { return field.id === inactive.id; }), format);
+      file.fields.forEach(function(field) { field.target = field.source; });
+      assert.doesNotThrow(function() { importer.validate(file, data); });
+    }
+    var wordFile = await word.parse(await word.generate(data));
+    assert(!wordFile.fields.some(function(field) { return field.id === inactive.id; }));
+    assert.doesNotThrow(function() { importer.validate(wordFile, data); });
+    var oldFile = JSON.parse(exporter.generate(Object.assign({}, data, { inactiveExtensionFields: [] }), 'json'));
+    oldFile.fields.forEach(function(field) { field.target = field.source; });
+    assert(oldFile.fields.some(function(field) { return field.id === inactive.id; }));
+    assert.doesNotThrow(function() { importer.validate(oldFile, data); });
+  });
+
+  it('retains extension globals when any instance is active, uncertain or referenced in content', async function() {
+    var h = fixture();
+    h.course._extensions._help._isEnabled = false;
+    var getInactive = async function() {
+      var result = await h.build();
+      var field = result.fields.find(function(item) { return item.value === 'Help label'; });
+      return result.inactiveExtensionFields.includes(field.id);
+    };
+    assert.strictEqual(await getInactive(), false);
+    h.records.component[0]._extensions._help._isEnabled = true;
+    assert.strictEqual(await getInactive(), false);
+    h.records.component[0]._extensions._help._isEnabled = false;
+    assert.strictEqual(await getInactive(), true);
+    h.course.body = '{{_globals._extensions._help.navLabel}}';
+    assert.strictEqual(await getInactive(), false);
+    delete h.course._extensions._help;
+    delete h.records.component[0]._extensions._help;
+    h.course.body = rich;
+    assert.strictEqual(await getInactive(), false);
   });
 
   it('reports stored plugin fields that their schemas do not describe', async function() {

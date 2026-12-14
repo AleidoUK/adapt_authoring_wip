@@ -17,13 +17,15 @@ define(function(require) {
       'click .projects-sidebar-tag': 'onFilterButtonClicked',
       'click .projects-sidebar-add-tag': 'onAddTagClicked',
       'click .projects-sidebar-row-filter': 'onFilterRemovedClicked',
-      'keyup .projects-sidebar-filter-search-input': 'filterProjectsByTitle'
+      'keyup .projects-sidebar-filter-search-input': 'filterProjectsByTitle',
+      'change .projects-sidebar-language': 'filterProjectsByLanguage'
     },
 
     postRender: function() {
       this.listenTo(Origin, 'sidebarFilter:filterByTags', this.filterProjectsByTags);
       this.listenTo(Origin, 'sidebarFilter:addTagToSidebar', this.addTagToSidebar);
       this.listenTo(Origin, 'sidebar:update:ui', this.updateUI);
+      this.listenTo(Origin, 'dashboard:languages:loaded', this.updateLanguages);
       this.tags = [];
       this.usedTags = [];
     },
@@ -36,6 +38,7 @@ define(function(require) {
     },
 
     updateUI: function(userPreferences) {
+      this.language = userPreferences.language || '';
       if (userPreferences.search) {
         this.$('.projects-sidebar-filter-search-input').val(userPreferences.search);
       }
@@ -44,6 +47,24 @@ define(function(require) {
         this.tags = userPreferences.tags;
         _.each(userPreferences.tags, this.addTagToSidebar, this);
       }
+    },
+
+    updateLanguages: function(languages) {
+      var select = this.$('.projects-sidebar-language').empty();
+      $('<option>').val('').text(Origin.l10n.t('app.allcourselanguages')).appendTo(select);
+      languages.forEach(function(language) {
+        $('<option>').val(language).text(language).appendTo(select);
+      });
+      if (this.language && languages.indexOf(this.language) === -1) {
+        this.language = '';
+        Origin.trigger('dashboard:dashboardSidebarView:filterByLanguage', '');
+      }
+      select.val(this.language || '').prop('disabled', false);
+    },
+
+    filterProjectsByLanguage: function(event) {
+      this.language = $(event.currentTarget).val();
+      Origin.trigger('dashboard:dashboardSidebarView:filterByLanguage', this.language);
     },
 
     addCourse: function() {

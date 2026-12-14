@@ -37,7 +37,9 @@ function authorize(req, res, next) {
       if (!record) return res.status(403).json({ success: false, message: 'You are not permitted to do that.' });
       usermanager.getUserRoles(record, function(error, roles) {
         if (error) return fail(res, error);
-        next(user, Array.isArray(roles) && roles.some(function(role) { return role.name === 'Super Admin'; }));
+        var isAdmin = Array.isArray(roles) && roles.some(function(role) { return role.name === 'Super Admin'; });
+        if (!isAdmin) return res.status(403).json({ success: false, message: 'Only Super Admins can use AI translation.' });
+        next(user, isAdmin);
       });
     });
   });
@@ -47,6 +49,13 @@ function store() {
   return credentials.createStore({ directory: path.join(configuration.serverRoot, 'data', 'translation-credentials'),
     key: process.env.ADAPT_TRANSLATION_CONFIG_KEY });
 }
+
+server.get('/ai-translation/:tenant/availability', function(req, res) {
+  authorize(req, res, function() {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true });
+  });
+});
 
 server.get('/ai-translation/:tenant/clients', function(req, res) {
   authorize(req, res, function(user, isAdmin) {
@@ -89,50 +98,91 @@ server.post('/ai-translation/:tenant/clients/:client', function(req, res) {
   });
 });
 
+function glossaryStore(tenant, client) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(client || '')) {
+    return Promise.reject(Object.assign(new Error('Select a valid Azure client.'), { statusCode: 400 }));
+  }
+  return Promise.all([
+    Promise.resolve().then(function() { return store().load(tenant, client); }),
+    new Promise(function(resolve, reject) {
+      database.getDatabase(function(error, db) { if (error) reject(error); else resolve(db); }, tenant);
+    })
+  ]).then(function(values) {
+    if (!values[1].conn || !values[1].conn.db) throw new Error('Glossary database unavailable.');
+    return glossary.createStore(values[1].conn.db.collection('translation_glossaries'), tenant);
+  });
+}
+
+function glossaryError(res, error) {
+  if (error.code === 'ENOENT') return res.status(404).json({ success: false, message: 'The selected Azure client is unavailable.' });
+  if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+  return fail(res, error);
+}
+
 server.get('/ai-translation/:tenant/clients/:client/glossaries', function(req, res) {
   authorize(req, res, function() {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(req.params.client)) {
-      return res.status(400).json({ success: false, message: 'Select a valid Azure client.' });
-    }
-    var instance;
-    try { instance = store(); }
-    catch (error) { return fail(res, error); }
-    instance.listGlossaries(req.params.tenant, req.params.client).then(function(glossaries) {
+    glossaryStore(req.params.tenant, req.params.client).then(function(instance) {
+      return instance.list(req.params.client);
+    }).then(function(glossaries) {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, glossaries: glossaries });
-    }, function(error) {
-      if (error.code === 'ENOENT') return res.status(404).json({ success: false, message: 'The selected Azure client is unavailable.' });
-      fail(res, error);
-    });
+    }).catch(function(error) { glossaryError(res, error); });
+  });
+});
+
+server.post('/ai-translation/:tenant/clients/:client/glossary-import', function(req, res) {
+  authorize(req, res, function() {
+    if (!req.is('application/json') || !req.body || typeof req.body.csvBase64 !== 'string' ||
+        Object.keys(req.body).some(function(key) { return key !== 'csvBase64'; })) {
+      return res.status(400).json({ success: false, message: 'Provide a glossary CSV.' });
+    }
+    glossaryStore(req.params.tenant, req.params.client).then(function() {
+      var terms = glossary.parseUpload(req.body.csvBase64);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, terms: terms });
+    }).catch(function(error) { glossaryError(res, error); });
+  });
+});
+
+server.get('/ai-translation/:tenant/clients/:client/glossaries/:name', function(req, res) {
+  authorize(req, res, function() {
+    glossaryStore(req.params.tenant, req.params.client).then(function(instance) {
+      return instance.load(req.params.client, req.params.name);
+    }).then(function(data) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, glossary: data });
+    }).catch(function(error) { glossaryError(res, error); });
   });
 });
 
 server.post('/ai-translation/:tenant/clients/:client/glossaries/:name', function(req, res) {
-  authorize(req, res, function(user, isAdmin) {
-    if (!isAdmin) return res.status(403).json({ success: false, message: 'Only administrators can change glossaries.' });
-    if (!req.is('application/json') || !req.body || typeof req.body !== 'object' ||
-        typeof req.body.replace !== 'boolean' || !req.body.glossary ||
-        Object.keys(req.body).some(function(key) { return !['replace', 'glossary'].includes(key); }) ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(req.params.client) ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(req.params.name)) {
-      return res.status(400).json({ success: false, message: 'Provide a client, glossary name and complete configuration.' });
+  authorize(req, res, function() {
+    if (!req.is('application/json') || !req.body || !req.body.glossary ||
+        !Object.prototype.hasOwnProperty.call(req.body, 'revision') ||
+        Object.keys(req.body).some(function(key) { return !['revision', 'glossary'].includes(key); })) {
+      return res.status(400).json({ success: false, message: 'Provide a glossary and revision.' });
     }
-    var config, instance;
-    try { config = glossary.validateConfig(req.body.glossary); }
-    catch (error) { return res.status(422).json({ success: false, message: error.message }); }
-    try { instance = store(); }
-    catch (error) { return fail(res, error); }
-    instance.saveGlossary(req.params.tenant, req.params.client, req.params.name, config,
-      { createOnly: !req.body.replace }).then(function() {
+    glossaryStore(req.params.tenant, req.params.client).then(function(instance) {
+      return instance.save(req.params.client, req.params.name, req.body.glossary, req.body.revision);
+    }).then(function(data) {
       res.setHeader('Cache-Control', 'no-store');
-      res.status(201).json({ success: true });
-    }, function(error) {
-      if (error.code === 'EEXIST') {
-        return res.status(409).json({ success: false, message: 'That glossary already exists; explicitly replace it to continue.' });
-      }
-      if (error.code === 'ENOENT') return res.status(404).json({ success: false, message: 'The selected Azure client is unavailable.' });
-      fail(res, error);
-    });
+      res.json({ success: true, glossary: data });
+    }).catch(function(error) { glossaryError(res, error); });
+  });
+});
+
+server.delete('/ai-translation/:tenant/clients/:client/glossaries/:name', function(req, res) {
+  authorize(req, res, function() {
+    if (!req.is('application/json') || !req.body || req.body.confirmed !== true ||
+        Object.keys(req.body).some(function(key) { return !['revision', 'confirmed'].includes(key); })) {
+      return res.status(400).json({ success: false, message: 'Confirm deletion and provide the glossary revision.' });
+    }
+    glossaryStore(req.params.tenant, req.params.client).then(function(instance) {
+      return instance.remove(req.params.client, req.params.name, req.body.revision);
+    }).then(function() {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true });
+    }).catch(function(error) { glossaryError(res, error); });
   });
 });
 
@@ -253,7 +303,9 @@ server.post('/ai-translation/:tenant/course/:courseId', function(req, res) {
       try { instance = store(); }
       catch (error) { return fail(res, error); }
       Promise.all([instance.load(req.params.tenant, body.client),
-        body.glossary ? instance.loadGlossary(req.params.tenant, body.client, body.glossary) : Promise.resolve(null),
+        body.glossary ? glossaryStore(req.params.tenant, body.client).then(function(glossaries) {
+          return glossaries.load(body.client, body.glossary);
+        }) : Promise.resolve(null),
         jobStore(req.params.tenant)]).then(function(config) {
         var jobs = config[2];
         return jobs.start(req.params.courseId, String(user._id), body.targetLanguage).then(function(job) {
@@ -267,7 +319,7 @@ server.post('/ai-translation/:tenant/course/:courseId', function(req, res) {
       }).catch(function(error) {
         if (res.destroyed) return;
         if (error.code === 'ENOENT') return res.status(404).json({ success: false, message: 'The selected Azure client or glossary is unavailable.' });
-        if (error.statusCode === 409) return res.status(409).json({ success: false, message: error.message });
+        if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
         fail(res, error);
       });
     });

@@ -1,0 +1,16 @@
+{{#if errors}}
+<ul>{{#each errors}}<li>{{this}}</li>{{/each}}</ul>
+{{/if}}
+{{#if issues}}
+<h2>{{t 'app.translationimportissues'}}</h2>
+{{#each issues}}
+<section class="translation-import-issue">
+  <p><strong>{{location}}</strong></p>
+  <p>{{t 'app.translationsourceatimport'}}:</p><pre>{{source}}</pre>
+  <p>{{t 'app.translationtargetatimport'}}:</p><pre>{{target}}</pre>
+  <p>{{t 'app.translationprotectedexpected'}}:</p><pre>{{expected}}</pre>
+  <p>{{t 'app.translationprotectedactual'}}:</p><pre>{{actual}}</pre>
+  {{#unless overridable}}<p>{{t 'app.translationimportblocked'}}</p>{{/unless}}
+</section>
+{{/each}}
+{{/if}}

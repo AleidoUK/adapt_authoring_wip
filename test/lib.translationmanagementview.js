@@ -6,7 +6,7 @@ var Handlebars = require('handlebars').create();
 
 var ROOT = path.join(__dirname, '..');
 Handlebars.registerHelper('t', function(key) { return key; });
-['editorTranslationManagementList', 'editorTranslationManagementChanges'].forEach(function(name) {
+['editorTranslationManagementList', 'editorTranslationManagementChanges', 'editorTranslationImportIssues'].forEach(function(name) {
   Handlebars.templates = Handlebars.templates || {};
   Handlebars.templates[name] = Handlebars.compile(fs.readFileSync(
     path.join(ROOT, 'frontend/src/modules/editor/global/templates', name + '.hbs'), 'utf8'));
@@ -19,7 +19,7 @@ function harness() {
       text: function(value) { this.value = value; return this; },
       html: function(value) { this.value = value; return this; },
       empty: function() { this.value = ''; return this; },
-      prop: function(key, value) { this[key] = value; return this; },
+      prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
       val: function(value) { if (arguments.length) { this.value = value; return this; } return this.value; }
     });
   }
@@ -61,6 +61,20 @@ function harness() {
 }
 
 describe('translation management overlay', function() {
+  it('renders localised re-import guidance between export and import', function() {
+    var template = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/editorTranslationManagement.hbs'), 'utf8');
+    ['en', 'es'].forEach(function(language) {
+      var hb = require('handlebars').create();
+      var translations = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/lang', language + '.json'), 'utf8'));
+      hb.registerHelper('t', function(key) { assert(translations[key], key); return translations[key]; });
+      var html = hb.compile(template)({});
+      assert(html.indexOf(translations['app.translationinstructions']) > html.indexOf('editor-document-translation-format'));
+      assert(html.indexOf(translations['app.translationinstructions']) < html.indexOf('editor-document-translation-file'));
+      assert(html.includes('&lt;target&gt;'));
+      assert(!html.includes('<target>'));
+    });
+  });
+
   it('places translation export and import in management, not document export', function() {
     var management = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/editorTranslationManagement.hbs'), 'utf8');
     var documents = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/editorDocumentExport.hbs'), 'utf8');
@@ -123,15 +137,69 @@ describe('translation management overlay', function() {
     assert.strictEqual(h.element('.editor-document-status').value, 'Import failed');
     assert(h.events.includes('modal:enableCancelButton'));
   });
+
+  it('exports and uploads Word translation documents', function() {
+    var h = harness(), file = { name: 'translation.DOCX' };
+    h.element('.editor-document-translation-format').value = 'docx';
+    h.view.exportTranslation();
+    assert(h.downloads[0].options.url.endsWith('format=docx'));
+    h.downloads[0].options.success();
+    h.element('.editor-document-translation-file')[0] = { files: [file] };
+    h.element('.editor-document-translation-language').value = 'fr';
+    h.element('.editor-document-translation-direction').value = 'ltr';
+    h.view.importTranslation();
+    assert.strictEqual(h.requests[0].options.data.values.file, file);
+  });
+
+  it('escapes issue details and requires confirmation for the reviewed file', function() {
+    var h = harness(), file = { name: 'file.json' };
+    h.element('.editor-document-translation-file')[0] = { files: [file] };
+    h.element('.editor-document-translation-language').value = 'fr';
+    h.element('.editor-document-translation-direction').value = 'ltr';
+    h.view.importTranslation();
+    var issue = { location: [], path: ['body'], recordType: 'course', recordId: 'original',
+      source: '<script>source</script> {{name}}', target: '<img src=x>', expected: { tokens: ['{{name}}'] },
+      actual: { tokens: [] }, overridable: true };
+    h.requests[0].failure({ responseJSON: { issues: [issue], canImportAnyway: true, errors: [] } });
+    var html = h.element('.editor-document-import-issues').value;
+    assert(html.includes('&lt;script&gt;source&lt;/script&gt;'));
+    assert(!html.includes('<script>'));
+    assert.strictEqual(h.element('.editor-document-import-override').hidden, false);
+    h.view.importAnyway();
+    assert.strictEqual(h.requests.length, 1);
+    h.element('.editor-document-import-confirm').checked = true;
+    h.element('.editor-document-translation-language').value = 'es';
+    h.view.importAnyway();
+    assert.strictEqual(h.requests.length, 1);
+    assert.strictEqual(h.element('.editor-document-status').value, 'app.translationimportreviewagain');
+    h.element('.editor-document-translation-language').value = 'fr';
+    h.view.importTranslation();
+    h.requests[1].failure({ responseJSON: { issues: [issue], canImportAnyway: true, errors: [] } });
+    h.element('.editor-document-import-confirm').checked = true;
+    h.view.importAnyway();
+    assert.strictEqual(h.requests[2].options.data.values.allowMissingProtected, 'true');
+  });
+
+  it('offers the saved report for accessible completed translations', function() {
+    var h = harness(); h.view.load();
+    h.requests[0].success({ translations: [{ id: 'copy', status: 'ready',
+      baselineStatus: 'available', importIssueCount: 2 }] });
+    assert(h.element('.editor-translation-list').value.includes('editor-translation-import-report'));
+    h.view.downloadImportReport({ currentTarget: { 'copy-id': 'copy' } });
+    assert.strictEqual(h.downloads[0].options.url, 'translation-management/tenant/source/copy/import-issues');
+    h.downloads[0].options.success();
+  });
   it('renders copy metadata and source changes as escaped text and opens only the selected copy', function() {
     var h = harness(); h.view.postRender();
     assert.strictEqual(h.requests[0].options.url, 'translation-management/tenant/source');
     h.requests[0].success({ translations: [{ id: 'copy', title: '<script>title</script>', language: 'fr',
-      status: 'awaiting_review', baselineStatus: 'available', sourceChanged: true }] });
+      status: 'ready', baselineStatus: 'available', sourceChanged: true }] });
     var list = h.element('.editor-translation-list').value;
     assert(list.includes('&lt;script&gt;title&lt;/script&gt;'));
     assert(!list.includes('<script>'));
     assert(list.includes('editor-translation-compare'));
+    assert(!list.includes('translationreviewstatus'));
+    assert(!list.includes('translationawaitingreview'));
     h.view.compare({ currentTarget: { 'copy-id': 'copy', 'copy-title': '<script>title</script>' } });
     assert.strictEqual(h.requests[1].options.url, 'translation-management/tenant/source/copy/changes');
     h.requests[1].success({ baselineAvailable: true, sourceChanged: true, changes: [{
@@ -162,7 +230,7 @@ describe('translation management overlay', function() {
 
   it('reports absent baselines and errors without offering a comparison', function() {
     var h = harness(); h.view.load();
-    h.requests[0].success({ translations: [{ id: 'copy', status: 'awaiting_review',
+    h.requests[0].success({ translations: [{ id: 'copy', status: 'ready',
       baselineStatus: 'missing', sourceChanged: null }] });
     var list = h.element('.editor-translation-list').value;
     assert(list.includes('translationbaselinemissing'));

@@ -1,6 +1,7 @@
 .editor-translation-management {
   .translation-management-copy,
-  .translation-management-change {
+  .translation-management-change,
+  .translation-import-issue {
     border-bottom: 1px solid #ccc;
     padding: 1em 0;
   }
@@ -13,5 +14,19 @@
   textarea {
     box-sizing: border-box;
     width: 100%;
+  }
+}
+
+.ai-glossary-term {
+  label {
+    padding: 0 1rem;
+    justify-content: center;
+    display: inline-flex;
+  }
+  .ai-glossary-term-source, .ai-glossary-term-target {
+    width: 35%!important;
+  }
+  .ai-glossary-term-keep {
+    margin-right: 1rem;
   }
 }

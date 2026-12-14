@@ -42,6 +42,19 @@ describe('Azure course translation preparation', function() {
     assert.strictEqual(data.fields[0].value.includes('Hello'), true);
   });
 
+  it('does not send inactive extension globals for translation', async function() {
+    var data = inventory();
+    data.fields.push({ id: 'inactive', recordType: 'course', recordId: 'course', location: [],
+      path: ['_globals', '_extensions', '_help', 'label'], value: 'Inactive extension text' });
+    data.inactiveExtensionFields = ['inactive'];
+    var result = await translation.translate(data, { credentials: {}, targetLanguage: 'fr' });
+    assert(!result.fields.some(function(field) { return field.id === 'inactive'; }));
+    assert(requests.every(function(request) {
+      return request.texts.every(function(text) { return !text.includes('Inactive extension text'); });
+    }));
+    assert.doesNotThrow(function() { importer.validate(result, data); });
+  });
+
   it('escapes translated markup and attribute quotes without changing protected content', async function() {
     var data = inventory();
     azure.translate = async function(options) {
@@ -78,52 +91,52 @@ describe('Azure course translation preparation', function() {
   });
 
   it('protects longest whole glossary terms in text and accessible attributes', async function() {
-    var originalDownload = glossary.download, data = inventory();
+    var data = inventory();
     data.fields = [{ id: 'one', recordType: 'course', recordId: 'course', location: [], path: ['body'],
       value: '<p title="Hello cat">Hello world, hello! cat concatenate écat caté.</p>' }];
-    glossary.download = async function() {
-      return glossary.parse('source,target\nHello,Bonjour\nHello world,Salut\ncat,"chat & ""ami"""');
-    };
     azure.translate = async function(options) { requests.push(options); return options.texts; };
-    try {
-      var result = await translation.translate(data, { credentials: {}, targetLanguage: 'fr', glossary: {
-        url: 'https://storage123.blob.core.windows.net/container/fr.csv?sig=secret',
-        sourceLanguage: 'en', targetLanguage: 'fr'
-      } });
-      assert.strictEqual(result.fields[0].target,
-        '<p title="Bonjour chat &amp; &quot;ami&quot;">Salut, Bonjour! chat &amp; "ami" concatenate écat caté.</p>');
-      assert(requests[0].texts.every(function(text) { return !text.includes('Hello') && !text.includes('Salut'); }));
-      importer.validate(result, data);
-    } finally { glossary.download = originalDownload; }
+    var result = await translation.translate(data, { credentials: {}, targetLanguage: 'fr', glossary: {
+      terms: glossary.parse('source,target\nHello,Bonjour\nHello world,Salut\ncat,"chat & ""ami"""'),
+      sourceLanguage: 'en', targetLanguage: 'fr'
+    } });
+    assert.strictEqual(result.fields[0].target,
+      '<p title="Bonjour chat &amp; &quot;ami&quot;">Salut, Bonjour! chat &amp; "ami" concatenate écat caté.</p>');
+    assert(requests[0].texts.every(function(text) { return !text.includes('Hello') && !text.includes('Salut'); }));
+    importer.validate(result, data);
   });
 
-  it('rejects unavailable or mismatched glossaries before calling Azure', async function() {
-    var originalDownload = glossary.download;
-    var config = { url: 'https://storage123.blob.core.windows.net/container/fr.csv', sourceLanguage: 'en', targetLanguage: 'fr' };
-    try {
-      glossary.download = async function() { throw new Error('Glossary unavailable.'); };
-      await assert.rejects(translation.translate(inventory(), { credentials: {}, targetLanguage: 'fr', glossary: config }), /unavailable/);
-      await assert.rejects(translation.translate(inventory(), { credentials: {}, targetLanguage: 'es', glossary: config }), /does not match/);
-      assert.strictEqual(requests.length, 0);
-    } finally { glossary.download = originalDownload; }
+  it('rejects empty or mismatched glossaries before calling Azure', async function() {
+    var config = { terms: [], sourceLanguage: 'en', targetLanguage: 'fr' };
+    await assert.rejects(translation.translate(inventory(), { credentials: {}, targetLanguage: 'fr', glossary: config }), /no terms/);
+    await assert.rejects(translation.translate(inventory(), { credentials: {}, targetLanguage: 'es', glossary: config }), /does not match/);
+    assert.strictEqual(requests.length, 0);
   });
 
   it('rejects removed glossary markers and avoids Azure for a glossary-only field', async function() {
-    var originalDownload = glossary.download, data = inventory();
+    var data = inventory();
     data.fields = [{ id: 'one', recordType: 'course', recordId: 'course', location: [], path: ['body'], value: 'Hello' }];
     var options = { credentials: {}, targetLanguage: 'fr', glossary: {
-      url: 'https://storage123.blob.core.windows.net/container/fr.csv', sourceLanguage: 'en', targetLanguage: 'fr'
+      terms: glossary.parse('source,target\nHello,Bonjour'), sourceLanguage: 'en', targetLanguage: 'fr'
     } };
-    glossary.download = async function() { return glossary.parse('source,target\nHello,Bonjour'); };
-    try {
-      var result = await translation.translate(data, options);
-      assert.strictEqual(result.fields[0].target, 'Bonjour');
-      assert.strictEqual(requests.length, 0);
-      data.fields[0].value = 'Hello there';
-      azure.translate = async function(options) {
-        return options.texts.map(function(text) { return text.replace(/<span class="notranslate">[^<]+<\/span>/, ''); });
-      };
-      await assert.rejects(translation.translate(data, options), /protected/);
-    } finally { glossary.download = originalDownload; }
+    var result = await translation.translate(data, options);
+    assert.strictEqual(result.fields[0].target, 'Bonjour');
+    assert.strictEqual(requests.length, 0);
+    data.fields[0].value = 'Hello there';
+    azure.translate = async function(options) {
+      return options.texts.map(function(text) { return text.replace(/<span class="notranslate">[^<]+<\/span>/, ''); });
+    };
+    await assert.rejects(translation.translate(data, options), /protected/);
+  });
+
+  it('matches source capitalization only for terms configured to do so', async function() {
+    var data = inventory();
+    data.fields = [{ id: 'one', recordType: 'course', recordId: 'course', location: [], path: ['body'],
+      value: '<p title="apple Brand">Apple apple BRAND brand</p>' }];
+    azure.translate = async function(options) { return options.texts; };
+    var result = await translation.translate(data, { credentials: {}, targetLanguage: 'fr', glossary: {
+      sourceLanguage: 'en', targetLanguage: 'fr',
+      terms: glossary.parse('source,target,keep_capitalization\napple,Pomme,false\nbrand,MonLogo,true')
+    } });
+    assert.strictEqual(result.fields[0].target, '<p title="pomme MonLogo">Pomme pomme MonLogo MonLogo</p>');
   });
 });

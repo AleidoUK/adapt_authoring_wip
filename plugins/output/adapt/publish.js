@@ -2,6 +2,7 @@
 const archiver = require('archiver');
 const async = require('async');
 const exec = require('child_process').exec;
+const execFile = require('child_process').execFile;
 const fs = require('fs-extra');
 const path = require('path');
 const semver = require('semver');
@@ -11,11 +12,12 @@ const Constants = require('../../../lib/outputmanager').Constants;
 const helpers = require('../../../lib/helpers');
 const installHelpers = require('../../../lib/installHelpers');
 const logger = require('../../../lib/logger');
+const multilingual = require('./multilingual');
 const origin = require('../../../');
 const outputHelpers = require('./outputHelpers');
 const usermanager = require('../../../lib/usermanager');
 
-function publishCourse(courseId, mode, request, response, next) {
+function publishCourse(courseId, mode, request, response, next, options = {}) {
   let app = origin();
   let self = this;
   let user = usermanager.getCurrentUser();
@@ -28,15 +30,28 @@ function publishCourse(courseId, mode, request, response, next) {
   let isForceRebuild;
 
   let resultObject = {};
+  let versions;
+  const isMultilingual = options.multilingual !== undefined;
+  const isIsolated = options.workId !== undefined;
+  if (isIsolated && (!/^[a-f0-9]{32}$/.test(options.workId) ||
+      (mode !== Constants.Modes.Publish && mode !== Constants.Modes.Export))) {
+    return next(new Error('Invalid isolated build request.'));
+  }
+  if (isMultilingual && (!Array.isArray(options.multilingual) || options.multilingual.length < 2 ||
+      options.multilingual.some(version => !version || typeof version.id !== 'string' ||
+        !/^[a-f0-9]{24}$/i.test(version.id)) ||
+      options.multilingual[0].id !== courseId || !isIsolated)) {
+    return next(new Error('Invalid multilingual build request.'));
+  }
 
   // shorthand directories
   const FRAMEWORK_ROOT_FOLDER = path.join(configuration.tempDir, configuration.getConfig('masterTenantID'), Constants.Folders.Framework);
   const SRC_FOLDER = path.join(FRAMEWORK_ROOT_FOLDER, Constants.Folders.Source);
   const COURSES_FOLDER = path.join(FRAMEWORK_ROOT_FOLDER, Constants.Folders.AllCourses);
-  const COURSE_FOLDER = path.join(COURSES_FOLDER, tenantId, courseId);
+  const COURSE_FOLDER = path.join(COURSES_FOLDER, tenantId, isIsolated ? 'multilingual-' + options.workId : courseId);
   const BUILD_FOLDER = path.join(COURSE_FOLDER, Constants.Folders.Build);
 
-  let customPluginName = user._id;
+  let customPluginName = isIsolated ? 'multilingual-' + options.workId : user._id;
 
   const getGruntFatalError = stdout => {
     const indexStart = stdout.indexOf('\nFatal error: ');
@@ -60,15 +75,31 @@ function publishCourse(courseId, mode, request, response, next) {
         callback(null);
       });
     },
+    function(callback) {
+      if (!isMultilingual) return callback();
+      async.mapSeries(options.multilingual.slice(1), function(version, done) {
+        self.getCourseJSON(tenantId, version.id, function(error, data) {
+          done(error, { id: version.id, language: version.language, direction: version.direction, json: data });
+        });
+      }, function(error, others) {
+        if (error) return callback(error);
+        try {
+          versions = multilingual.prepare([Object.assign({}, options.multilingual[0], { json: outputJson })].concat(others));
+          outputJson = versions[0].json;
+        } catch (prepareError) {
+          return callback(prepareError);
+        }
+        callback();
+      });
+    },
     // validate the course data
     function(callback) {
-      outputHelpers.validateCourse(outputJson, function(error, isValid) {
-        if (error || !isValid) {
-          return callback({ message: error });
-        }
-
-        callback(null);
-      });
+      async.eachSeries(isMultilingual ? versions.map(version => version.json) : [outputJson], function(data, done) {
+        outputHelpers.validateCourse(data, function(error, isValid) {
+          if (error || !isValid) return done({ message: error });
+          done();
+        });
+      }, callback);
     },
     //
     function(callback) {
@@ -96,7 +127,14 @@ function publishCourse(courseId, mode, request, response, next) {
         }
         // Update the JSON object
         outputJson = data;
-        callback(null);
+        if (!isMultilingual) return callback();
+        versions[0].json = data;
+        async.eachSeries(versions.slice(1), function(version, done) {
+          self.sanitizeCourseJSON(mode, version.json, function(error, sanitized) {
+            if (!error) version.json = sanitized;
+            done(error);
+          });
+        }, callback);
       });
     },
     function(callback) {
@@ -133,19 +171,29 @@ function publishCourse(courseId, mode, request, response, next) {
       });
     },
     function(callback) {
-      var assetsJsonFolder = path.join(BUILD_FOLDER, Constants.Folders.Course, outputJson['config']._defaultLanguage);
-      var assetsFolder = path.join(assetsJsonFolder, Constants.Folders.Assets);
-
-      self.writeCourseAssets(tenantId, courseId, assetsJsonFolder, assetsFolder, outputJson, function(err, modifiedJson) {
-        if (err) {
-          return callback(err);
-        }
-        // Store the JSON with the new paths to assets
-        outputJson = modifiedJson;
-        callback(null);
+      var toWrite = isMultilingual ? versions : [{ id: courseId, json: outputJson }];
+      async.eachSeries(toWrite, function(version, done) {
+        var assetsJsonFolder = path.join(BUILD_FOLDER, Constants.Folders.Course, version.json.config._defaultLanguage);
+        var assetsFolder = path.join(assetsJsonFolder, Constants.Folders.Assets);
+        self.writeCourseAssets(tenantId, version.id, assetsJsonFolder, assetsFolder, version.json, function(err, modifiedJson) {
+          if (!err) version.json = modifiedJson;
+          done(err);
+        });
+      }, function(error) {
+        if (!error) outputJson = toWrite[0].json;
+        callback(error);
       });
     },
     function(callback) {
+      if (!isMultilingual) return callback();
+      multilingual.shareEnglishAssets(versions, path.join(BUILD_FOLDER, Constants.Folders.Course))
+        .then(() => { outputJson = versions[0].json; callback(); }, callback);
+    },
+    function(callback) {
+      if (isIsolated) resultObject.includes = outputJson.config.build.includes.slice();
+      if (isMultilingual) {
+        return multilingual.writeCourseJSON(self, versions, path.join(BUILD_FOLDER, Constants.Folders.Course), callback);
+      }
       self.writeCourseJSON(outputJson, path.join(BUILD_FOLDER, Constants.Folders.Course), function(err) {
         if (err) {
           return callback(err);
@@ -160,7 +208,7 @@ function publishCourse(courseId, mode, request, response, next) {
       });
     },
     function(callback) {
-      if (!isRebuildRequired) {
+      if (!isRebuildRequired || isIsolated) {
         return callback();
       }
       logger.log('info', 'Attempting to update browserslist');
@@ -193,9 +241,11 @@ function publishCourse(courseId, mode, request, response, next) {
       var buildMode = generateSourcemap === true ? 'dev' : 'prod';
 
       var task = isRebuildRequired ? 'server-build:' + buildMode : 'schema-defaults';
-      logger.log('info', 'npx grunt ' + task + ' ' + args.join(' '));
+      var command = 'npx grunt ' + task + ' ' + args.join(' ');
+      var gruntPath = path.join(FRAMEWORK_ROOT_FOLDER, 'node_modules', 'grunt-cli', 'bin', 'grunt');
+      logger.log('info', isIsolated ? process.execPath + ' ' + gruntPath + ' ' + task + ' ' + args.join(' ') : command);
 
-      child = exec('npx grunt ' + task + ' ' + args.join(' '), {cwd: path.join(FRAMEWORK_ROOT_FOLDER)}, function(error, stdout, stderr) {
+      function built(error, stdout, stderr) {
         if (error !== null) {
           logger.log('error', 'exec error: ' + error);
           logger.log('error', 'stdout error: ' + stdout);
@@ -209,7 +259,7 @@ function publishCourse(courseId, mode, request, response, next) {
           resultObject.success = true;
 
           // Indicate that the course has built successfully
-          app.emit('previewCreated', tenantId, courseId, outputFolder);
+          if (!isIsolated) app.emit('previewCreated', tenantId, courseId, outputFolder);
 
           return callback(null, 'Framework built OK');
         }
@@ -222,7 +272,11 @@ function publishCourse(courseId, mode, request, response, next) {
 
         resultObject.success = true;
         return callback(null, 'Framework built');
-      });
+      }
+      if (isIsolated) {
+        return execFile(process.execPath, [gruntPath, task].concat(args), { cwd: FRAMEWORK_ROOT_FOLDER }, built);
+      }
+      exec(command, { cwd: FRAMEWORK_ROOT_FOLDER }, built);
     },
     function(err, callback) {
       self.clearBuildFlag(path.join(BUILD_FOLDER, Constants.Filenames.Rebuild), function(err) {
@@ -242,28 +296,55 @@ function publishCourse(courseId, mode, request, response, next) {
       var zipName = helpers.slugify(outputJson['course'].title);
       var output = fs.createWriteStream(filename);
       var archive = archiver('zip');
+      var completed = false;
+      function complete(error) {
+        if (completed) return;
+        completed = true;
+        callback(error);
+      }
+      function fail(error) {
+        if (completed) return;
+        completed = true;
+        archive.abort();
+        output.destroy();
+        callback(error);
+      }
 
       output.on('close', function() {
+        if (completed) return;
         resultObject.filename = filename;
         resultObject.zipName = zipName;
         // Indicate that the zip file is ready for download
-        app.emit('zipCreated', tenantId, courseId, filename, zipName);
-        callback();
+        if (!isIsolated) app.emit('zipCreated', tenantId, courseId, filename, zipName);
+        complete();
       });
+      output.on('error', fail);
       archive.on('error', function(err) {
         logger.log('error', err);
-        callback(err);
+        fail(err);
       });
+      if (isIsolated) archive.on('warning', fail);
       archive.pipe(output);
       archive.glob('**/*', { cwd: path.join(BUILD_FOLDER) });
       archive.finalize();
     }
   ], function(err) {
-    if (err) {
-      logger.log('error', err);
-      return next(err);
+    function finish(cleanupError) {
+      if (cleanupError) {
+        logger.log('error', cleanupError);
+        if (!err) err = cleanupError;
+      }
+      if (err) {
+        logger.log('error', err);
+        return next(err);
+      }
+      next(null, resultObject);
     }
-    next(null, resultObject);
+    if (!isIsolated) return finish();
+    async.eachSeries([
+      path.join(SRC_FOLDER, Constants.Folders.Theme, customPluginName),
+      path.join(SRC_FOLDER, Constants.Folders.Menu, customPluginName)
+    ], fs.remove, finish);
   });
 }
 

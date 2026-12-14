@@ -33,10 +33,89 @@ function CourseContent () {
 
 util.inherits(CourseContent, ContentPlugin);
 
+CourseContent.prototype.prepareDatabaseSchema = function(schema) {
+  if (!schema.properties || typeof schema.properties !== 'object') {
+    throw new Error('The course database schema has no properties.');
+  }
+  var existing = schema.properties._translation;
+  if (existing && (existing.type !== 'object' || existing.editorOnly !== true)) {
+    throw new Error('The course database schema has incompatible translation metadata.');
+  }
+  schema.properties._translation = existing || { type: 'object', editorOnly: true };
+};
+
 var DASHBOARD_COURSE_FIELDS = [
     '_id', '_tenantId', '_type', '_isShared', 'title', 'heroImage',
-    'updatedAt', 'updatedBy', 'createdAt', 'createdBy', 'tags', '_shareWithUsers'
+    'updatedAt', 'updatedBy', 'createdAt', 'createdBy', 'tags', '_shareWithUsers',
+    '_translation.targetLanguage'
 ];
+
+function addTranslationLanguages(courses, callback) {
+  var sourceIds = courses.filter(function(course) { return !course._translation; })
+    .map(function(course) { return String(course._id); });
+  if (!sourceIds.length) return callback(null, courses);
+  var user = usermanager.getCurrentUser();
+  var tenant = String(user.tenant._id);
+  database.getDatabase(function(error, db) {
+    if (error) return callback(error);
+    db.retrieve('course', { _tenantId: tenant, '_translation.sourceCourseId': { $in: sourceIds } },
+      { jsonOnly: true, fields: '_id _translation.sourceCourseId _translation.targetLanguage _translation.status' },
+      function(error, candidates) {
+        if (error) return callback(error);
+        if (!Array.isArray(candidates)) return callback(new Error('Invalid linked translation records.'));
+        async.mapLimit(candidates, 8, function(copy, next) {
+          var metadata = copy._translation;
+          if (!metadata || !sourceIds.includes(String(metadata.sourceCourseId)) ||
+              !fullCourseCopy.isReadyTranslation(metadata.status) ||
+              typeof metadata.targetLanguage !== 'string' || !metadata.targetLanguage) return next(null, null);
+          var resource = permissions.buildResourceString(tenant, '/api/content/course/' + copy._id);
+          permissions.hasPermission(String(user._id), 'read', resource, function(error, allowed) {
+            if (error) return next(error);
+            if (!allowed) return next(null, null);
+            helpers.hasCoursePermission('retrieve', String(user._id), tenant, { _id: copy._id }, function(error, allowed) {
+              if (error) return next(error);
+              next(null, allowed ? metadata : null);
+            });
+          });
+        }, function(error, visible) {
+          if (error) return callback(error);
+          courses.forEach(function(course) {
+            var languages = visible.filter(function(metadata) {
+              return metadata && String(metadata.sourceCourseId) === String(course._id);
+            }).map(function(metadata) { return metadata.targetLanguage; });
+            if (languages.length) course.translationLanguages = Array.from(new Set(languages)).sort();
+          });
+          callback(null, courses);
+        });
+      });
+  }, tenant);
+}
+
+function dashboardLanguages(req, res, shared) {
+  var user = usermanager.getCurrentUser();
+  var tenant = String(user.tenant._id);
+  var query = shared ? { _tenantId: tenant, $or: [{ _shareWithUsers: req.user._id }, { _isShared: true }] } :
+    { _tenantId: tenant, createdBy: req.user._id };
+  new CourseContent().retrieve(query, { fields: '_id _tenantId createdBy _isShared _shareWithUsers', jsonOnly: true },
+    function(error, courses) {
+      if (error) return res.status(500).json({ success: false, message: 'Could not load course languages.' });
+      var ids = courses.map(function(course) { return course._id; });
+      if (!ids.length) return res.status(200).json({ languages: [] });
+      database.getDatabase(function(error, db) {
+        if (error) return res.status(500).json({ success: false, message: 'Could not load course languages.' });
+        db.retrieve('config', { _courseId: { $in: ids } }, { jsonOnly: true, fields: '_defaultLanguage' },
+          function(error, configs) {
+            if (error) return res.status(500).json({ success: false, message: 'Could not load course languages.' });
+            var languages = configs.map(function(config) {
+              return typeof config._defaultLanguage === 'string' ? config._defaultLanguage.trim().toLowerCase() : '';
+            }).filter(function(language) {
+              return language.length <= 64 && /^[a-z0-9]{1,8}(?:-[a-z0-9]{1,8})*$/.test(language);
+            });
+            res.status(200).json({ languages: Array.from(new Set(languages)).sort() });
+          });
+      }, tenant);
+    });
+}
 
 function doQuery(req, res, andOptions, next) {
   if(!next) {
@@ -46,9 +125,13 @@ function doQuery(req, res, andOptions, next) {
   const options = Object.assign({}, req.body, req.query);
   options.search = Object.assign({}, req.body.search, req.query.search);
   const search = options.search || {};
-  const self = this;
   const orList = [];
   const andList = [];
+  var language = options.language;
+  if (language !== undefined && language !== '' &&
+      (typeof language !== 'string' || !/^[a-z0-9]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(language) || language.length > 64)) {
+    return res.status(400).json({ success: false, message: 'Invalid course language.' });
+  }
   async.each(Object.keys(search), function (key, nextKey) {
     // Convert string -> regex, special case $or should be within $and
     if ('string' === typeof search[key] && key !== "$or") {
@@ -67,12 +150,26 @@ function doQuery(req, res, andOptions, next) {
     options.populate = Object.assign({ 'createdBy': 'email firstName lastName' }, options.populate);
     options.jsonOnly = true;
 
-    new CourseContent().retrieve(query, options, function (err, results) {
-      if (err) {
-        return res.status(500).json(err);
-      }
-      return res.status(200).json(results);
-    });
+    function retrieveCourses() {
+      new CourseContent().retrieve(query, options, function (err, results) {
+        if (err) return res.status(500).json(err);
+        addTranslationLanguages(results, function(error, courses) {
+          if (error) return res.status(500).json(error);
+          return res.status(200).json(courses);
+        });
+      });
+    }
+    if (!language) return retrieveCourses();
+    var tenant = String(usermanager.getCurrentUser().tenant._id);
+    database.getDatabase(function(error, db) {
+      if (error) return res.status(500).json({ success: false, message: 'Could not filter courses by language.' });
+      db.retrieve('config', { _defaultLanguage: new RegExp('^\\s*' + language + '\\s*$', 'i') },
+        { jsonOnly: true, fields: '_courseId' }, function(error, configs) {
+          if (error) return res.status(500).json({ success: false, message: 'Could not filter courses by language.' });
+          query._id = { $in: configs.map(function(config) { return config._courseId; }) };
+          retrieveCourses();
+        });
+    }, tenant);
   });
 }
 /**
@@ -95,6 +192,8 @@ function initialize () {
     });
     // force search to use only courses created by current user
     rest.get('/my/course', (req, res, next) => doQuery(req, res, [{ createdBy: req.user._id }], next));
+    rest.get('/my/course/languages', (req, res) => dashboardLanguages(req, res, false));
+    rest.get('/shared/course/languages', (req, res) => dashboardLanguages(req, res, true));
     // Only return courses which have been shared
     rest.get('/shared/course', (req, res, next) => {
       req.body.search = Object.assign({}, req.body.search, { $or: [{ _shareWithUsers: req.user._id }, { _isShared: true }] });
@@ -497,10 +596,21 @@ CourseContent.prototype.createTranslationCopy = function(options, cb) {
               targetLanguage: options.targetLanguage, direction: options.direction, verifySource: currentInventory });
           }
           if (!db.conn || !db.conn.db) throw new Error('The translation baseline database is unavailable.');
-          var baseline = translationBaseline.prepare(current.inventory);
           var baselines = db.conn.db.collection('course_translation_baselines');
           return Promise.resolve(options.prepareInventory ? options.prepareInventory(current.inventory) : null)
             .then(function(translations) {
+              var baselineInventory = current.inventory;
+              if (translations && current.inventory.inactiveExtensionFields &&
+                  current.inventory.inactiveExtensionFields.length) {
+                var inactive = new Set(current.inventory.inactiveExtensionFields);
+                var translated = new Set(translations.map(function(item) { return item.field.id; }));
+                baselineInventory = Object.assign({}, current.inventory, {
+                  fields: current.inventory.fields.filter(function(field) {
+                    return !inactive.has(field.id) || translated.has(field.id);
+                  })
+                });
+              }
+              var baseline = translationBaseline.prepare(baselineInventory, translations ? translations.importIssues : undefined);
               return (options.captureSourceSnapshot ? currentInventory() : Promise.resolve(current)).then(function(latest) {
                 return Promise.resolve(options.onProgress && options.onProgress('copying', 0, 0)).then(function() {
                   return fullCourseCopy.copy({
@@ -560,7 +670,9 @@ CourseContent.prototype.importTranslationCopy = function(options, cb) {
   this.createTranslationCopy({
     sourceCourseId: options.sourceCourseId, sourceSnapshot: imported.snapshot,
     targetLanguage: options.targetLanguage, direction: options.direction,
-    prepareInventory: function(inventory) { return translationImport.validate(imported, inventory); }
+    prepareInventory: function(inventory) {
+      return translationImport.validate(imported, inventory, { allowMissingProtected: options.allowMissingProtected === true });
+    }
   }, cb);
 };
 

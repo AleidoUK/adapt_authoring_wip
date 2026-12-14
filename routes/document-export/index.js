@@ -17,6 +17,7 @@ var storyboard = require('../../lib/storyboard');
 var configuration = require('../../lib/configuration');
 var translationInventory = require('../../lib/fullCourseTranslationInventory');
 var translationExport = require('../../lib/fullCourseTranslationExport');
+var translationWord = require('../../lib/fullCourseTranslationWord');
 
 permissions.ignoreRoute(/^\/document-export\/?.*$/);
 
@@ -72,8 +73,8 @@ function exportFullCourse(req, res, read, audio, translation) {
     return res.status(400).json({ success: false,
       message: 'Choose json or docx format and true or false for images, screenshots and ideas.' });
   }
-  if (translation && !['xliff', 'csv', 'json'].includes(query.format)) {
-    return res.status(400).json({ success: false, message: 'Choose xliff, csv or json format.' });
+  if (translation && !['xliff', 'csv', 'json', 'docx'].includes(query.format)) {
+    return res.status(400).json({ success: false, message: 'Choose xliff, csv, json or Word format.' });
   }
   var resource = permissions.buildResourceString(tenantId, '/api/content/course/' + id);
   permissions.hasPermission(String(user._id), 'read', resource, function(error, allowed) {
@@ -96,14 +97,18 @@ function exportFullCourse(req, res, read, audio, translation) {
               if (translation) {
                 return translationInventory.build(course, db, schemaDb, origin().contentmanager._contentSchemas)
                   .then(function(inventory) {
-                    var output = translationExport.generate(inventory, query.format);
+                    var output = query.format === 'docx' ? translationWord.generate(inventory) :
+                      translationExport.generate(inventory, query.format);
                     var formats = { xliff: ['xlf', 'application/x-xliff+xml; charset=utf-8'],
-                      csv: ['csv', 'text/csv; charset=utf-8'], json: ['json', 'application/json; charset=utf-8'] };
+                      csv: ['csv', 'text/csv; charset=utf-8'], json: ['json', 'application/json; charset=utf-8'],
+                      docx: ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'] };
                     var extension = formats[query.format];
                     var filename = (course.title || 'course').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '-').trim() +
                       '_translation.' + extension[0];
-                    res.setHeader('Cache-Control', 'no-store');
-                    sendAttachment(res, output, filename, extension[1]);
+                    return Promise.resolve(output).then(function(data) {
+                      res.setHeader('Cache-Control', 'no-store');
+                      sendAttachment(res, data, filename, extension[1]);
+                    });
                   }).catch(function(error) { handleError(res, error.statusCode || 500, error); });
               }
               var generate = audio ? storyboard.generateAudioScriptDocx :

@@ -240,13 +240,39 @@ preview nor its Word export changes course data or supports Word import.
 The **Export document** overlay also offers **Export storyboard** and, when the
 Audio extension is enabled for the course, **Audio Script** as a Word download.
 
-Choose a format and **Export translation** in the same overlay to download saved
-translatable content in course order as XLIFF 1.2, JSON or CSV. Disabled and empty
-fields are omitted. Translate every target field, keeping source text, mapping metadata,
-markup, links and placeholders intact. Choose the translated file, target language code
+Choose a format and **Export translation** in **Manage translations** to download saved
+translatable content in course order as XLIFF 1.2, JSON, CSV or Word (.docx). Disabled and empty
+fields and standalone protected placeholders or links are omitted; embedded placeholders
+remain in the text and must be preserved. Global strings for an extension are omitted when all
+its saved instances are explicitly disabled and no direct course reference to its globals is found.
+Strings are retained when activity is uncertain or the extension is enabled anywhere. This also
+applies to AI translation; previously exported files remain importable. Fill every XLIFF `<target>` element, JSON `fields` object's `target`
+value or CSV `target` column, even where text remains unchanged. Keep source text, mapping
+metadata, markup, links and placeholders intact. Choose the translated file, target language code
 (for example `fr` or `pt-BR`) and text direction, then select **Import translation**.
-The source must not have changed since export. Import creates a linked private copy
-for review; the original is unchanged. Select **Open translated course** when ready.
+The source must not have changed since export. Import creates a linked private copy;
+the original is unchanged. Select **Open translated course** when ready.
+The course-list tile identifies the copy as a translation and shows the target language
+chosen when it was created. If its configured language is later changed, the tile still
+shows the original target language. The original course's tile lists the target languages of
+linked copies you can access. There is no approval step.
+
+When publishing or exporting source from a course with accessible linked translations, choose the
+languages to include and select either separate packages or one combined multilingual package.
+The original is included only when selected. Separate packages download together in one ZIP when
+more than one language is selected. Outdated or unverifiable translations are marked for review.
+Combined packages require compatible course settings; switching language resets learner progress
+after a warning. A combined source package cannot be imported back into the Authoring Tool. Test
+the published course and language switching in the target LMS before release.
+
+The CSV `source_escaped` column precedes the side-by-side `source` and `target` columns.
+It records whether an apostrophe was added to protect the source cell from spreadsheet
+formulas. Keep this column and the source unchanged.
+
+The Word export shows the source beside prefilled translation boxes. Translate the right-hand
+boxes without changing the source or removing boxes; keep formatting, links and placeholders.
+Unsupported HTML appears as labelled HTML text so its tags and attributes can be preserved.
+Word imports use the same source, snapshot and protected-content checks as the other formats.
 
 The importer accepts the exported XLIFF 1.2 structure with plain-text source and
 target elements; translation tools that add inline XML or restructure it are not yet
@@ -256,21 +282,39 @@ Internal links of the form `<a href="#/id/PAGE_ID">` are remapped to the copied 
 other rich-text link forms are not remapped. If an error identifies an incomplete copy,
 check and remove that private copy manually. Translation drafts use shared library assets.
 New translation copies also retain the original translatable source text in the tenant database
-to support a future selective-update workflow. The review and selective-update interface is not
-available yet; older copies do not have this baseline.
+to support comparison and selective updates in **Manage translations**. Older copies do not have
+this baseline.
 
-When AI translation is enabled by an administrator, **AI Translate Course** appears beneath
-**Export document**. Save the course, select an Azure client, target language and direction,
+On the full-course dashboard, **Filter by course language** narrows My Courses or Shared Courses
+by each course's own default language. It can be combined with name and tag filters.
+
+For Super Admins, **AI Translate Course** is enabled by default and appears beneath
+**Export document**. Administrators can disable it by setting `enableAITranslation` to `false`
+in `conf/config.json` and restarting the server. An encryption key must be configured on the
+server before clients can be added or used; see the [translation plan](FULL_COURSE_TRANSLATION_PLAN.md#stage-5-progress).
+Save the course, select an Azure client, target language and direction,
 acknowledge the Azure data/charges notice and start translation. The result is a private linked
-copy requiring review. Optionally select a named glossary matching the client and both languages;
+copy. The client list starts unselected, including after saving client credentials; select a client
+before translating or managing its glossaries. Optionally select a named glossary matching the client and both languages;
 select **No glossary** to translate without one. A Super Admin can add or replace client
-credentials and glossary links for the selected client in the overlay. Saved keys and links
-cannot be viewed again. Glossaries must be direct, publicly reachable Azure Blob HTTPS CSV links,
-with any needed SAS token, and have two columns headed `source,target` (UTF-8; up to 1,000 terms
-and 2 MB). Terms are matched case-insensitively, longest first, with word boundaries; terms cannot
-span markup, entities or placeholders. Accessible text attributes are included. The specified
-target term is inserted exactly, so review inflection and context. If a selected glossary is
-unavailable or invalid, translation stops rather than continuing without it.
+credentials and manage the selected client's database-backed glossaries in the overlay. Saved
+client keys cannot be viewed again. Glossary terms can be edited individually or imported from a
+UTF-8 CSV with `source,target` and an optional `keep_capitalization` column (`true` or `false`;
+defaults to `true`). Download the UTF-8 template in the overlay, replace its example rows and save
+the edited file as CSV UTF-8 (Comma delimited).
+Choose an existing glossary to load or start a new one, then save after editing or importing.
+Check the message beside **Save glossary** for confirmation or an error before starting another glossary.
+If Azure returns HTTP 401 or 403, the job reports the HTTP status and any available numeric Azure error code.
+**Discard changes** restores a saved glossary or clears an unsaved new glossary after confirmation.
+To delete a glossary, select it under **Existing glossary**, save or discard any unsaved changes,
+and confirm its name and client. After deletion, the editor clears and the list refreshes.
+Deletion cannot be undone.
+Imports support up to 1,000 terms and 2 MB. When capitalization is not kept,
+the target's initial case follows the matched source. Terms are matched case-insensitively,
+longest first, with word boundaries; they cannot span markup, entities or placeholders. Accessible
+text attributes are included. Review inflection and context, which are not adjusted. If a selected
+glossary is empty, unavailable or invalid, translation stops rather than continuing without it.
+Previously saved Azure glossary links need to be re-imported as CSV files.
 
 You can close the overlay and reopen it to check the job's phase and completed Azure batches.
 Only the author who started it can open its resulting private copy. If the job stops reporting

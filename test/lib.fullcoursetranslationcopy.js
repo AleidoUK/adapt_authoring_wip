@@ -20,7 +20,18 @@ function fixture() {
   var h = { source: source, records: records, saved: {}, verifyCount: 0 };
   var sequence = 0;
   h.db = {
-    retrieve: function(type, query, callback) {
+    retrieve: function(type, query, options, callback) {
+      if (typeof options === 'function') callback = options;
+      if (type === 'course') {
+        var result = clone(h.saved.course || []);
+        if (h.readback === 'missing') delete result[0]._translation;
+        if (h.readback === 'mapping') result[0]._translation.idMap[0].copiedId = 'incorrect';
+        if (h.readback === 'sourceCourseId') result[0]._translation.sourceCourseId = 'incorrect';
+        if (h.readback === 'sourceSnapshot') result[0]._translation.sourceSnapshot = 'incorrect';
+        if (h.readback === 'targetLanguage') result[0]._translation.targetLanguage = 'incorrect';
+        if (h.readback === 'direction') result[0]._translation.direction = 'incorrect';
+        return callback(null, result);
+      }
       assert.strictEqual(query._courseId, 'course');
       callback(null, clone(records[type]));
     },
@@ -88,15 +99,15 @@ describe('linked full-course translation copies', function() {
     }
   });
 
-  it('creates a private independently mapped course with shared assets and persistent review metadata', async function() {
+  it('creates a private independently mapped course with shared assets and persistent translation metadata', async function() {
     var h = fixture(), before = clone([h.source, h.records]);
     var result = await copyService.copy(h.options);
     var course = h.saved.course[0], config = h.saved.config[0], component = h.saved.component[0];
     assert.strictEqual(course._isShared, false);
     assert.deepStrictEqual(course._shareWithUsers, []);
     assert.strictEqual(course.createdBy, 'author');
-    assert.strictEqual(course._translation.status, 'awaiting_review');
-    assert.strictEqual(result.course._translation.status, 'awaiting_review');
+    assert.strictEqual(course._translation.status, 'ready');
+    assert.strictEqual(result.course._translation.status, 'ready');
     assert.strictEqual(course._translation.sourceCourseId, 'course');
     assert.strictEqual(course._translation.sourceSnapshot, 'a'.repeat(64));
     assert.strictEqual(course._translation.targetLanguage, 'fr-FR');
@@ -127,6 +138,15 @@ describe('linked full-course translation copies', function() {
 
       assert.strictEqual(h.saved.course[0]._translation.status, 'failed');
       assert.strictEqual(h.saved.course[0]._isShared, false);
+    }
+  });
+
+  it('rejects a successful update if translation metadata is missing or incorrect on read-back', async function() {
+    for (var readback of ['missing', 'mapping', 'sourceCourseId', 'sourceSnapshot', 'targetLanguage', 'direction']) {
+      var h = fixture();
+      h.readback = readback;
+      await assert.rejects(copyService.copy(h.options), /relationship could not be saved/);
+      assert.strictEqual(h.saved.course[0]._translation.status, 'failed');
     }
   });
 

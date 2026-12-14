@@ -126,6 +126,12 @@ function ImportSourceCheck(req, done) {
       }).forEach(function (file) {
         courseLangs.push(path.basename(file));
       });
+      var populatedLanguages = courseLangs.filter(function(language) {
+        return fs.existsSync(path.join(COURSE_JSON_PATH, language, 'course.json'));
+      });
+      if (populatedLanguages.length > 1) {
+        return cb(new Error(app.polyglot.t('app.importmultilanguageunsupported')));
+      }
       COURSE_LANG = courseLangs[0] ? courseLangs[0] : 'en';
       importInfo['COURSE_LANG'] = COURSE_LANG;
       cb();

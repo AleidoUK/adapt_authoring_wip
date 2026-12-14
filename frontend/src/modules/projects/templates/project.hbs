@@ -27,6 +27,15 @@
           <h1 class="project-detail-title-inner">{{{title}}}</h1>
         </div>
 
+        {{#if _translation.targetLanguage}}
+        <div class="project-translation-label">{{t 'app.translationtilelabel'}}: {{_translation.targetLanguage}}</div>
+        {{/if}}
+        {{#if translationLanguages.length}}
+        <div class="project-translation-label">{{t 'app.translationtileversions'}}:
+          {{#each translationLanguages}}{{#unless @first}}, {{/unless}}{{this}}{{/each}}
+        </div>
+        {{/if}}
+
         <div class="project-details-last-updated project-details-row">
           <div class="projects-details-label">{{t 'app.lastupdated'}}</div>
           <div class="projects-details-value">{{momentFormat updatedAt "Do MMMM YYYY"}}</div>

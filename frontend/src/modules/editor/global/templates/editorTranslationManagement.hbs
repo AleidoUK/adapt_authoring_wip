@@ -7,18 +7,32 @@
         <option value="xliff">XLIFF 1.2</option>
         <option value="json">JSON</option>
         <option value="csv">CSV</option>
+        <option value="docx">{{t 'app.translationwordformat'}}</option>
       </select>
       <button class="btn primary editor-document-translation">{{t 'app.translationexport'}}</button>
     </p>
     <p>&nbsp;</p>
     <p>{{t 'app.translationexportnotice'}}</p>
     <p>&nbsp;</p>
+    <h2>{{t 'app.translationinstructions'}}</h2>
+    <ul>
+      <li>{{t 'app.translationinstructionsxliff'}}</li>
+      <li>{{t 'app.translationinstructionsjson'}}</li>
+      <li>{{t 'app.translationinstructionscsv'}}</li>
+      <li>{{t 'app.translationinstructionscsvmetadata'}}</li>
+      <li>{{t 'app.translationinstructionsword'}}</li>
+      <li>{{t 'app.translationinstructionsmetadata'}}</li>
+      <li>{{t 'app.translationinstructionsmarkup'}}</li>
+      <li>{{t 'app.translationinstructionsxliffformat'}}</li>
+      <li>{{t 'app.translationinstructionssource'}}</li>
+    </ul>
+    <p>&nbsp;</p>
   <hr>
   <p>&nbsp;</p>
     <h1>{{t 'app.translationimport'}}</h1>
     <p>&nbsp;</p>
     <p><label for="editor-translation-file">{{t 'app.translationfile'}}</label>
-      <input id="editor-translation-file" class="editor-document-translation-file" type="file" accept=".xlf,.xliff,.json,.csv">
+      <input id="editor-translation-file" class="editor-document-translation-file" type="file" accept=".xlf,.xliff,.json,.csv,.docx">
     </p>
     <p>&nbsp;</p>
     <p><label for="editor-translation-language">{{t 'app.translationtargetlanguage'}}</label>
@@ -37,13 +51,20 @@
     <p><button class="btn primary editor-document-open-translation" hidden>{{t 'app.translationopencopy'}}</button></p>
     <p>&nbsp;</p>
     <p class="editor-document-status" role="alert" hidden></p>
+    <div class="editor-document-import-override" hidden>
+      <p>{{t 'app.translationimportoverridewarning'}}</p>
+      <p><label><input type="checkbox" class="editor-document-import-confirm"> {{t 'app.translationimportconfirm'}}</label></p>
+      <p>&nbsp;</p>
+      <button class="btn secondary editor-document-import-anyway">{{t 'app.translationimportanyway'}}</button>
+      <p>&nbsp;</p>
+    </div><div class="editor-document-import-issues"></div>
   </section>
   <p>&nbsp;</p>
   <hr>
   <p>&nbsp;</p>
   <p>{{t 'app.translationmanageintro'}}</p>
   <p>&nbsp;</p>
-  <button class="btn editor-translation-refresh">{{t 'app.translationrefresh'}}</button>
+  <button class="btn primary editor-translation-refresh">{{t 'app.translationrefresh'}}</button>
   <p>&nbsp;</p>
   <p class="editor-translation-message" role="status" aria-live="polite"></p>
   <p>&nbsp;</p>

@@ -37,11 +37,12 @@ var documentGenerator = require('../../lib/lightcourse/documentGenerator');
 var documentImport = require('../../lib/lightcourse/documentImport');
 var versionDiff = require('../../lib/lightcourse/versionDiff');
 var comments = require('../../lib/lightcourse/comments');
+var translationWord = require('../../lib/fullCourseTranslationWord');
 
 permissions.ignoreRoute(/^\/document-import\/?.*$/);
 
 function handleError(res, statusCode, error) {
-  logger.log('error', error);
+  logger.log('error', error.stack || error.message);
   res.status(statusCode).json({ success: false, message: error.message || error });
 }
 
@@ -148,26 +149,38 @@ server.post('/document-import/:tenant/:courseId/translation', function(req, res)
       var file = files.file;
       if (!file || Array.isArray(file) || uploadPaths.length !== 1) return res.status(400).json({ success: false, message: 'Choose one translation file.' });
       var extension = path.extname(file.name || '').toLowerCase();
-      var formats = { '.json': 'json', '.csv': 'csv', '.xlf': 'xliff', '.xliff': 'xliff' };
+      var formats = { '.json': 'json', '.csv': 'csv', '.xlf': 'xliff', '.xliff': 'xliff', '.docx': 'docx' };
       if (!formats[extension] || typeof fields.targetLanguage !== 'string' || !['ltr', 'rtl'].includes(fields.direction)) {
-        return res.status(400).json({ success: false, message: 'Choose an XLIFF, JSON or CSV file, target language and text direction.' });
+        return res.status(400).json({ success: false, message: 'Choose an XLIFF, JSON, CSV or Word file, target language and text direction.' });
       }
       fs.readFile(file.path, function(error, bytes) {
         if (error) return handleError(res, 500, error);
+        function submit(format, text) {
+          plugin.importTranslationCopy({ sourceCourseId: req.params.courseId, format: format, text: text,
+            targetLanguage: fields.targetLanguage, direction: fields.direction,
+            allowMissingProtected: fields.allowMissingProtected === 'true' }, function(error, result) {
+            if (error) {
+              logger.log('error', error);
+              return res.status(error.statusCode || (error instanceof contentmanager.errors.ContentPermissionError ? 403 : 500))
+                .json({ success: false, message: error.message, errors: error.errors, issues: error.issues,
+                  canImportAnyway: error.canImportAnyway, incompleteCourseId: error.courseId });
+            }
+            return res.status(201).json({ success: true, newCourseId: String(result.course._id) });
+          });
+        }
+        if (formats[extension] === 'docx') {
+          return translationWord.parse(bytes).then(function(imported) {
+            submit('json', JSON.stringify(imported));
+          }, function(error) {
+            return handleError(res, error.statusCode || 500, error);
+          });
+        }
         var text;
         try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch (decodeError) {
           return res.status(422).json({ success: false, message: 'The translation file must be valid UTF-8.' });
         }
-        plugin.importTranslationCopy({ sourceCourseId: req.params.courseId, format: formats[extension], text: text,
-          targetLanguage: fields.targetLanguage, direction: fields.direction }, function(error, result) {
-          if (error) {
-            logger.log('error', error);
-            return res.status(error.statusCode || (error instanceof contentmanager.errors.ContentPermissionError ? 403 : 500))
-              .json({ success: false, message: error.message, errors: error.errors, incompleteCourseId: error.courseId });
-          }
-          return res.status(201).json({ success: true, newCourseId: String(result.course._id) });
-        });
+        submit(formats[extension], text);
       });
     });
   }

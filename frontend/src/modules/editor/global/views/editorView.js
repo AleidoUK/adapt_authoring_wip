@@ -10,6 +10,7 @@ define(function(require) {
   var EditorOriginView = require('./editorOriginView');
   var EditorMenuView = require('../../contentObject/views/editorMenuView');
   var EditorPageView = require('../../contentObject/views/editorPageView');
+  var LanguageOutputView = require('./editorLanguageOutputView');
 
   var ContentObjectModel = require('core/models/contentObjectModel');
   var ArticleModel = require('core/models/articleModel');
@@ -44,12 +45,12 @@ define(function(require) {
         'editorView:copy': this.addToClipboard,
         'editorView:copyID': this.copyIdToClipboard,
         'editorView:paste': this.pasteFromClipboard,
-        'editorCommon:download': this.downloadProject,
+        'editorCommon:download': function() { this.chooseOutput('publish'); },
         'editorCommon:preview': function(isForceRebuild) {
           var previewWindow = window.open('loading', 'preview');
           this.previewProject(previewWindow, isForceRebuild);
         },
-        'editorCommon:export': this.exportProject
+        'editorCommon:export': function() { this.chooseOutput('export'); }
       });
       this.render();
       this.setupEditor();
@@ -61,6 +62,44 @@ define(function(require) {
 
     setupEditor: function() {
       this.renderCurrentEditorView();
+    },
+
+    chooseOutput: function(kind) {
+      if (this.outputChoicePending || this.exporting || Origin.editor.isDownloadPending) return;
+      if (Origin.constants.outputPlugin !== 'adapt') {
+        return kind === 'publish' ? this.downloadProject() : this.exportProject();
+      }
+      this.outputChoicePending = true;
+      var self = this;
+      this.outputChoiceRequest = $.ajax({
+        url: 'translation-management/' + encodeURIComponent(Origin.sessionModel.get('tenantId')) + '/' +
+          encodeURIComponent(this.currentCourseId) + '/output-versions',
+        type: 'GET', cache: false
+      }).done(function(data) {
+        if (self.disposed) return;
+        if (!data || !data.success || !Array.isArray(data.versions)) {
+          return Origin.Notify.alert({ type: 'error', text: Origin.l10n.t('app.errorgeneric') });
+        }
+        if (data.versions.length < 2) {
+          return kind === 'publish' ? self.downloadProject() : self.exportProject();
+        }
+        Origin.trigger('modal:open', LanguageOutputView, {
+          title: Origin.l10n.t(kind === 'publish' ? 'app.download' : 'app.export'),
+          model: self.currentCourse,
+          versions: data.versions,
+          kind: kind,
+          _shouldShowDoneButton: false
+        });
+      }).fail(function() {
+        if (self.disposed) return;
+        Origin.Notify.alert({ type: 'error', text: Origin.l10n.t('app.errorgeneric') });
+      }).always(function() { self.outputChoicePending = false; });
+    },
+
+    remove: function() {
+      this.disposed = true;
+      if (this.outputChoiceRequest) this.outputChoiceRequest.abort();
+      return EditorOriginView.prototype.remove.apply(this, arguments);
     },
 
     previewProject: function(previewWindow, forceRebuild) {
