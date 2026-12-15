@@ -18,6 +18,7 @@ define(function(require) {
 
   function previewValue(key, value, field, label, context, path) {
     var result = { label: label || fieldLabel(key, field) };
+    if (context.checkFields.indexOf(path) !== -1) result.highlighted = true;
     if (value === null || value === undefined) return null;
     if (Array.isArray(value)) {
       if (key === '_lightCourseIdeaAssets') {
@@ -72,11 +73,11 @@ define(function(require) {
     }).filter(Boolean);
   }
 
-  return function(node) {
+  return function(node, checkFields) {
     var schema = Origin.schemas.get(node._component || node.type) || node._componentSchemaSnapshot || {};
     var fields = Object.assign({}, schema, schema.properties && schema.properties.properties,
       SchemaFilter.filterComponentSchema(schema, { includeAudio: true }));
-    var context = { byId: Object.create(null), byPath: Object.create(null) };
+    var context = { byId: Object.create(null), byPath: Object.create(null), checkFields: checkFields || [] };
     ideaLinks.locations(node, Origin.l10n.t('app.lightcourseideacomponent'), Origin.l10n.t('app.lightcourseideaitem'))
       .forEach(function(target) {
         context.byPath[target.path] = target.label;

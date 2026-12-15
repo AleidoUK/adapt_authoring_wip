@@ -25,6 +25,7 @@ function load(relativePath, mocks, globals) {
 
 function copy(value) { return JSON.parse(JSON.stringify(value)); }
 var Backbone = load('frontend/src/libraries/backbone.js', { underscore: _ });
+var courseCheckHighlights = require('../frontend/src/modules/lightCourseEditor/courseCheckHighlights');
 
 function Element() { this.children = []; this.value = ''; this.handlers = {}; this.attributes = {}; }
 Element.prototype.empty = function() { this.children = []; return this; };
@@ -70,6 +71,7 @@ function treeHarness() {
     'core/views/originView': { extend: function(proto) { return proto; } },
     './lightCourseComponentFormView': {},
     './lightCourseCommentsView': {},
+    '../courseCheckHighlights': courseCheckHighlights,
     '../wordCount': { countComponentWords: function() { return 0; } },
     '../fieldPreview': function() { return []; }
   }, { $: $, Backbone: Backbone, Handlebars: { templates: {
@@ -325,6 +327,52 @@ describe('Light Course idea asset editor focus', function() {
 });
 var PRESET_PICKER = '.light-course-tree-component-editor-preset-picker';
 
+describe('Course check field highlights', function() {
+  function element() {
+    return { classes: [], addClass: function(name) { this.classes.push(name); } };
+  }
+  function field(editor) { return { $el: element(), editor: editor || {} }; }
+
+  it('groups unique paths by component and ignores non-component findings', function() {
+    var result = courseCheckHighlights.byComponent([
+      { componentId: 'one', field: 'body' }, { componentId: 'one', field: 'body' },
+      { componentId: 'two', field: 'title' }, { nodeId: 'page', field: 'body' }
+    ]);
+    assert.deepStrictEqual(copy(result), { one: ['body'], two: ['title'] });
+  });
+
+  it('highlights exact fields in objects and inline or modal list items', function() {
+    var body = field(), nested = field(), wrong = field(), modalBody = field();
+    var inlineItem = { $el: element(), editor: { nestedForm: { fields: { title: nested } } } };
+    var otherItem = { $el: element(), editor: { nestedForm: { fields: { title: wrong } } } };
+    var modalEditor = Object.assign({}, Backbone.Events);
+    var modalItem = { $el: element(), editor: modalEditor };
+    var form = { fields: {
+      body: body,
+      properties: field({ nestedForm: { fields: {
+        _items: field({ items: [otherItem, inlineItem] }),
+        _popup: field({ nestedForm: { fields: { body: field() } } }),
+        _modal: field({ items: [modalItem] })
+      } } })
+    } };
+    var owner = Object.assign({}, Backbone.Events);
+    courseCheckHighlights.mark(form, ['body', '_items[1].title', '_modal[0].body', '_items[1]..title'], owner);
+    assert.deepStrictEqual(body.$el.classes, ['course-check-field']);
+    assert.deepStrictEqual(inlineItem.$el.classes, ['course-check-list-item']);
+    assert.deepStrictEqual(nested.$el.classes, ['course-check-field']);
+    assert.deepStrictEqual(wrong.$el.classes, []);
+    assert.deepStrictEqual(modalItem.$el.classes, ['course-check-list-item']);
+    modalEditor.modalForm = { fields: { body: modalBody } };
+    modalEditor.trigger('open');
+    assert.deepStrictEqual(modalBody.$el.classes, ['course-check-field']);
+    var reopened = field();
+    modalEditor.modalForm = { fields: { body: reopened } };
+    modalEditor.trigger('open');
+    assert.deepStrictEqual(reopened.$el.classes, ['course-check-field']);
+    owner.stopListening();
+  });
+});
+
 describe('component comment status indicators (isolated)', function() {
   it('ignores deleted comments and hides indicators outside course comment-enabled trees', function() {
     var h = treeHarness();
@@ -370,6 +418,21 @@ describe('Light Course tree expand/collapse', function() {
     h.tree.renderTree = Object.getPrototypeOf(h.tree).renderTree;
     return h;
   }
+
+  it('marks only affected components, without aggregating findings to ancestors', function() {
+    var h = setup();
+    h.tree.setCheckFindings([
+      { nodeId: 'component', componentId: 'component', field: 'body' },
+      { nodeId: 'component', componentId: 'component', field: 'title' },
+      { nodeId: 'article', field: 'body' }
+    ]);
+    var meta = h.tree.buildNodeMeta(h.tree.tree.children);
+    assert.strictEqual(meta.component.hasCheckFindings, true);
+    ['block', 'article', 'page', 'submenu'].forEach(function(id) {
+      assert.strictEqual(meta[id].hasCheckFindings, false);
+    });
+    assert.deepStrictEqual(copy(h.tree.checkFields.component), ['body', 'title']);
+  });
 
   it('toggles only the selected row without rerendering, saving content or losing nested state', function() {
     var h = setup();
@@ -1046,14 +1109,18 @@ describe('component editor overlay drafts (isolated)', function() {
 
   it('saves discussions with the component and discards them on Cancel', function() {
     var h = treeHarness(), draft = open(h);
+    h.tree.checkFields = { component: ['body'], other: ['title'] };
     draft._comments = [{ _id: 'comment', text: 'New discussion' }];
     assert.strictEqual(h.tree.getContentTree().children[0]._comments, undefined);
     h.tree.closeComponentEditor();
     assert.strictEqual(h.tree.getContentTree().children[0]._comments[0].text, 'New discussion');
+    assert.deepStrictEqual(h.tree.checkFields, { other: ['title'] });
+    h.tree.checkFields.component = ['body'];
     draft = open(h);
     draft._comments[0].text = 'Discarded edit';
     h.tree.closeComponentEditor(false);
     assert.strictEqual(h.tree.getContentTree().children[0]._comments[0].text, 'New discussion');
+    assert.deepStrictEqual(h.tree.checkFields.component, ['body']);
   });
 
   it('keeps an unfinished discussion composer open instead of discarding it on Save', function() {
@@ -1312,6 +1379,7 @@ describe('component popup field order (isolated)', function() {
       'core/views/originView': { extend: function(proto) { return proto; } },
       '../schemaFilter': filter,
       '../ideaLinks': ideaLinks,
+      '../courseCheckHighlights': courseCheckHighlights,
       '../inlineListSchema': function(schema) { return schema; },
       '../lightCourseAssetContext': {}
     }, { Backbone: Object.assign({}, Backbone, { Form: Form }) });

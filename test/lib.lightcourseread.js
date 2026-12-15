@@ -416,16 +416,26 @@ function routeHarness(settings) {
   settings = settings || {};
   var state = { exports: [], routes: {}, headers: {}, lookups: 0 };
   var record = Object.assign(fixture(), { _id: 'course', revision: 3 });
+  state.record = record;
   if (settings.screenshot) component(record).screenshotAssetId = 'unmanaged-screenshot';
   if (settings.ideas) component(record)._items[0]._lightCourseIdeaAssets = [{ src: 'unmanaged-idea' }];
   var db = database(), retrieve = db.retrieve;
+  var dismissed = new Set();
+  db.conn = { db: { collection: function() { return {
+    find: function(query) { return { toArray: async function() {
+      return query._id.$in.filter(function(id) { return dismissed.has(id); }).map(function(id) { return { _id: id }; });
+    } }; },
+    updateOne: async function(query) { dismissed.add(query._id); },
+    deleteOne: async function(query) { dismissed.delete(query._id); }
+  }; } } };
   db.retrieve = function(type, query, options, callback) {
     if (type === 'lightcourse') return callback(settings.dbError, settings.missing ? [] : [record]);
     if (type === 'lightcourseversion') return callback(null, []);
     retrieve.call(db, type, query, options, callback);
   };
   var mocks = {
-    express: function() { return { get: function(pattern, callback) { state.routes[pattern] = callback; } }; },
+    express: function() { return { get: function(pattern, callback) { state.routes[pattern] = callback; },
+      post: function(pattern, callback) { state.routes[pattern] = callback; } }; },
     '../../lib/database': { getDatabase: function(callback, tenant) {
       assert.strictEqual(tenant, 'tenant'); state.lookups++; callback(null, db);
     } },
@@ -437,8 +447,8 @@ function routeHarness(settings) {
     '../../': function() { return { contentmanager: {
       getContentPlugin: function(type, callback) { callback(null, {
         hasPermission: function(action, user, tenant, source, next) {
-          assert.strictEqual(action, 'retrieve'); assert.strictEqual(source._id, 'course');
-          next(settings.permissionError, !settings.denied);
+          assert(['retrieve', 'update'].includes(action)); assert.strictEqual(source._id, 'course');
+          next(settings.permissionError, !settings.denied && (action !== 'update' || !settings.updateDenied));
         }
       }); },
       create: function(type, value, callback) {
@@ -446,15 +456,26 @@ function routeHarness(settings) {
       }
     } }; },
     '../../lib/lightcourse/documentGenerator': generator,
-    '../../lib/storyboard': {}, '../../lib/configuration': {}
+    '../../lib/storyboard': {}, '../../lib/configuration': {},
+    '../../lib/fullCourseTranslationInventory': {}, '../../lib/fullCourseTranslationExport': {},
+    '../../lib/fullCourseTranslationWord': {},
+    '../../lib/lightcourse/validation': require('../lib/lightcourse/validation'),
+    '../../lib/lightcourse/courseCheckFields': { light: function(data, db, callback) {
+      state.checkData = data; callback(settings.checkError, [{ text: 'Example', field: 'body' }]);
+    } },
+    '../../lib/lightcourse/courseCheckRunner': { run: function(fields, language) {
+      state.checkLanguage = language; return Promise.resolve([{ category: 'Spacing', field: 'body',
+        _courseCheckSourceIndex: fields[0]._courseCheckSourceIndex }]);
+    } },
+    '../../lib/lightcourse/courseCheckDismissals': require('../lib/lightcourse/courseCheckDismissals')
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../routes/document-export/index.js'), 'utf8'), {
     module: { exports: {} }, require: function(name) { assert(name in mocks, name); return mocks[name]; }
   });
-  state.request = function(query) {
+  state.request = function(query, check) {
     return new Promise(function(resolve) {
       var status = 200;
-      state.routes['/document-export/:tenant/:id/read']({ params: { tenant: 'tenant', id: 'course' }, query: query || {} }, {
+      state.routes['/document-export/:tenant/:id/' + (check ? 'course-check/light' : 'read')]({ params: { tenant: 'tenant', id: 'course' }, query: query || {} }, {
         status: function(value) { status = value; return this; },
         setHeader: function(key, value) { state.headers[key] = value; },
         json: function(body) { resolve({ status: status, body: body }); },
@@ -462,10 +483,43 @@ function routeHarness(settings) {
       });
     });
   };
+  state.dismiss = function(body) {
+    return new Promise(function(resolve) {
+      var res = { code: 200, status: function(code) { this.code = code; return this; },
+        setHeader: function() {}, json: function(value) { resolve({ status: this.code, body: value }); } };
+      state.routes['/document-export/:tenant/:id/course-check/:type/dismissals']({
+        params: { tenant: 'tenant', id: 'course', type: 'light' }, body: body,
+        is: function() { return true; }
+      }, res);
+    });
+  };
   return state;
 }
 
 describe('Authorized Read endpoints', function() {
+  it('requires update access and the checked revision for shared dismissals', async function() {
+    var state = routeHarness();
+    var checked = await state.request({ revision: '3' }, true);
+    var body = { findingId: checked.body.findings[0].id, dismissed: true, revision: 3 };
+    assert.strictEqual((await routeHarness({ updateDenied: true }).dismiss(body)).status, 403);
+    assert.strictEqual((await state.dismiss(Object.assign({}, body, { revision: 2 }))).status, 409);
+    assert.strictEqual((await state.dismiss(body)).status, 200);
+    assert.strictEqual((await state.request({ revision: '3' }, true)).body.findings[0].dismissed, true);
+    assert.strictEqual((await state.dismiss(Object.assign({}, body, { dismissed: false }))).status, 200);
+    assert.strictEqual((await state.request({ revision: '3' }, true)).body.findings[0].dismissed, false);
+  });
+  it('requires access and the current revision for a light course check', async function() {
+    var state = routeHarness();
+    assert.strictEqual((await state.request({}, true)).status, 400);
+    assert.strictEqual((await state.request({ revision: '2' }, true)).status, 409);
+    var result = await state.request({ revision: '3' }, true);
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.body.findings[0].category, 'Spacing');
+    assert.strictEqual(state.checkLanguage.variant, 'en-GB');
+    assert.strictEqual(state.headers['Cache-Control'], 'no-store');
+    assert.strictEqual((await routeHarness({ denied: true }).request({ revision: '3' }, true)).status, 403);
+    assert.strictEqual((await routeHarness({ otherTenant: true }).request({ revision: '3' }, true)).status, 401);
+  });
   it('passes the independent item ideas setting through preview and Word export', async function() {
     var state = routeHarness({ ideas: true });
     for (var ideas of ['false', 'true']) {

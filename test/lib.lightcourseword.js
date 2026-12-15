@@ -1884,7 +1884,7 @@ describe('mapped Word text round-trip', function() {
         create: function(type, data, callback) { persisted = data; callback(null, data); }
       } };
       var mocks = {
-        express: function() { return { get: function(pattern, callback) { route = callback; } }; },
+        express: function() { return { get: function(pattern, callback) { route = callback; }, post: function() {} }; },
         '../../lib/database': { getDatabase: function(callback) { callback(null, routeDb); } },
         '../../lib/permissions': { ignoreRoute: function() {} },
         '../../lib/usermanager': { getCurrentUser: function() { return { _id: 'user', tenant: { _id: 'tenant-1' } }; } },
@@ -1895,6 +1895,10 @@ describe('mapped Word text round-trip', function() {
         '../../lib/fullCourseTranslationInventory': {},
         '../../lib/fullCourseTranslationExport': {},
         '../../lib/fullCourseTranslationWord': {},
+        '../../lib/lightcourse/courseCheckFields': {},
+        '../../lib/lightcourse/courseCheckRunner': {},
+        '../../lib/lightcourse/courseCheckDismissals': {},
+        '../../lib/lightcourse/validation': require('../lib/lightcourse/validation'),
         '../../lib/configuration': {}
       };
       vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../routes/document-export/index.js'), 'utf8'), {

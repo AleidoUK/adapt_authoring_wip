@@ -1,0 +1,20 @@
+<div class="course-check">
+  <p>{{t 'app.coursecheckhelp'}}</p>
+  <div class="course-check-language" hidden>
+    <h3>{{t 'app.lightcourselanguage'}}</h3>
+    <p><label>{{t 'app.lightcourselanguagevariant'}}
+      <select class="course-check-variant">
+        <option value="en-GB">{{t 'app.lightcourseukenglish'}}</option>
+        <option value="en-US">{{t 'app.lightcourseusenglish'}}</option>
+      </select>
+    </label></p>
+    <p><label><input type="checkbox" class="course-check-acronym"> {{t 'app.lightcourseacronymfirstuseonly'}}</label></p>
+    <p><label>{{t 'app.lightcourseacronymexceptions'}}
+      <textarea class="course-check-exceptions"></textarea>
+    </label></p>
+  </div>
+  <p><button type="button" class="btn primary course-check-run">{{t 'app.coursecheckrun'}}</button>
+    <button type="button" class="btn secondary course-check-download" disabled>{{t 'app.coursecheckdownload'}}</button></p>
+  <p class="course-check-status" role="status"></p>
+  <div class="course-check-results"></div>
+</div>

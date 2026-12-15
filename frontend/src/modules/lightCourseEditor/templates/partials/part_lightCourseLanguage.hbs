@@ -16,4 +16,10 @@
       {{t 'app.lightcourseacronymfirstuseonly'}}
     </label>
   </div>
+  <div class="field-row column">
+    <label>
+      {{t 'app.lightcourseacronymexceptions'}}
+      <textarea data-bind="language.acronymExceptions">{{#each language.acronymExceptions}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}</textarea>
+    </label>
+  </div>
 </section>

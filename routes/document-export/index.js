@@ -18,6 +18,10 @@ var configuration = require('../../lib/configuration');
 var translationInventory = require('../../lib/fullCourseTranslationInventory');
 var translationExport = require('../../lib/fullCourseTranslationExport');
 var translationWord = require('../../lib/fullCourseTranslationWord');
+var checkFields = require('../../lib/lightcourse/courseCheckFields');
+var checkRunner = require('../../lib/lightcourse/courseCheckRunner');
+var checkDismissals = require('../../lib/lightcourse/courseCheckDismissals');
+var lightcourseValidation = require('../../lib/lightcourse/validation');
 
 permissions.ignoreRoute(/^\/document-export\/?.*$/);
 
@@ -55,6 +59,77 @@ server.get('/document-export/:tenant/:id/translation', function(req, res) {
   exportFullCourse(req, res, false, false, true);
 });
 
+server.get('/document-export/:tenant/:id/course-check/full', function(req, res) {
+  exportFullCourse(req, res, false, false, false, true);
+});
+
+server.get('/document-export/:tenant/:id/course-check/light', function(req, res) {
+  exportLightCourse(req, res, false, true);
+});
+
+server.post('/document-export/:tenant/:id/course-check/:type/dismissals', function(req, res) {
+  var tenantId = req.params.tenant, id = req.params.id, type = req.params.type;
+  var user = usermanager.getCurrentUser(), body = req.body;
+  if (!user || !user.tenant || String(user.tenant._id) !== tenantId) {
+    return res.status(401).json({ success: false, message: 'You are not permitted to do that' });
+  }
+  if (!['light', 'full'].includes(type) || !req.is('application/json') || !body ||
+      typeof body !== 'object' || Array.isArray(body) ||
+      !/^[a-f0-9]{64}$/.test(body.findingId || '') || typeof body.dismissed !== 'boolean' ||
+      Object.keys(body).some(function(key) { return !['findingId', 'dismissed', 'revision'].includes(key); }) ||
+      (type === 'light' && (!Number.isSafeInteger(body.revision) || body.revision < 0)) ||
+      (type === 'full' && body.revision !== undefined)) {
+    return res.status(400).json({ success: false, message: 'Provide a valid finding and dismissal status.' });
+  }
+  function loadCourse() {
+    database.getDatabase(function(error, db) {
+      if (error) return handleError(res, 500, error);
+      var model = type === 'full' ? 'course' : 'lightcourse';
+      var query = { _id: id };
+      if (type === 'full') query._tenantId = tenantId;
+      db.retrieve(model, query, { jsonOnly: true }, function(error, courses) {
+        if (error) return handleError(res, 500, error);
+        if (!courses || courses.length !== 1) return res.status(404).json({ success: false, message: 'Course not found' });
+        var course = courses[0];
+        origin().contentmanager.getContentPlugin(model, function(error, plugin) {
+          if (error) return handleError(res, 500, error);
+          plugin.hasPermission('update', String(user._id), tenantId, course, function(error, allowed) {
+            if (error) return handleError(res, 500, error);
+            if (!allowed) return res.status(403).json({ success: false, message: 'You are not permitted to do that' });
+            if (type === 'light' && course.revision !== body.revision) {
+              return res.status(409).json({ success: false, message: 'The course has changed. Run the check again.' });
+            }
+            checkDismissals.set(db, type, id, body.findingId, body.dismissed).then(function() {
+              res.setHeader('Cache-Control', 'no-store');
+              res.json({ success: true });
+            }).catch(function(error) { handleError(res, error.statusCode || 500, error); });
+          });
+        });
+      });
+    }, tenantId);
+  }
+  if (type === 'light') return loadCourse();
+  var resource = permissions.buildResourceString(tenantId, '/api/content/course/' + id);
+  permissions.hasPermission(String(user._id), 'update', resource, function(error, allowed) {
+    if (error) return handleError(res, 500, error);
+    if (!allowed) return res.status(403).json({ success: false, message: 'You are not permitted to do that' });
+    loadCourse();
+  });
+});
+
+function runCheck(res, fields, language, db, type, courseId) {
+  var invalid = lightcourseValidation.validateLanguage(language);
+  if (invalid) return handleError(res, 400, invalid);
+  var settings = Object.assign({ variant: 'en-GB', acronymFirstUseOnly: true, acronymExceptions: [] }, language);
+  var indexedFields = checkDismissals.indexFields(fields);
+  checkRunner.run(indexedFields, settings).then(function(findings) {
+    return checkDismissals.apply(db, type, courseId, findings, indexedFields);
+  }).then(function(findings) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ findings: findings });
+  }).catch(function(error) { handleError(res, error.statusCode || 500, error); });
+}
+
 function validReadOptions(query) {
   return (query.format === undefined || ['json', 'docx'].includes(query.format)) &&
     ['images', 'screenshots', 'ideas'].every(function(option) {
@@ -62,7 +137,7 @@ function validReadOptions(query) {
     });
 }
 
-function exportFullCourse(req, res, read, audio, translation) {
+function exportFullCourse(req, res, read, audio, translation, checking) {
   var tenantId = req.params.tenant, id = req.params.id, user = usermanager.getCurrentUser();
   var query = req.query || {};
   var format = query.format === 'docx' ? 'docx' : 'json';
@@ -94,6 +169,11 @@ function exportFullCourse(req, res, read, audio, translation) {
             if (!allowed) return res.status(403).json({ success: false, message: 'You are not permitted to do that' });
             database.getDatabase(function(error, schemaDb) {
               if (error) return handleError(res, 500, error);
+              if (checking) {
+                return checkFields.full(course, db, schemaDb, origin().contentmanager._contentSchemas)
+                  .then(function(fields) { runCheck(res, fields, course._courseCheck, db, 'full', id); })
+                  .catch(function(error) { handleError(res, error.statusCode || 500, error); });
+              }
               if (translation) {
                 return translationInventory.build(course, db, schemaDb, origin().contentmanager._contentSchemas)
                   .then(function(inventory) {
@@ -213,7 +293,7 @@ server.get('/document-export/:tenant/:id', function(req, res) {
   exportLightCourse(req, res, false);
 });
 
-function exportLightCourse(req, res, read) {
+function exportLightCourse(req, res, read, checking) {
   var tenantId = req.params.tenant;
   var id = req.params.id;
   var format = req.query.format === 'docx' ? 'docx' :
@@ -239,6 +319,9 @@ function exportLightCourse(req, res, read) {
       if (!source) {
         return res.status(404).json({ success: false, message: 'Light course or version not found' });
       }
+      if (checking && !source.isDraft) {
+        return res.status(404).json({ success: false, message: 'Light course not found' });
+      }
 
       origin().contentmanager.getContentPlugin(source.isDraft ? 'lightcourse' : 'lightcourseversion', function (pluginError, plugin) {
         if (pluginError) {
@@ -251,13 +334,23 @@ function exportLightCourse(req, res, read) {
           if (!isAllowed) {
             return res.status(403).json({ success: false, message: 'You are not permitted to do that' });
           }
-          if (read && source.isDraft && req.query.revision !== undefined &&
+          if (checking && req.query.revision === undefined) {
+            return res.status(400).json({ success: false, message: 'The current course revision is required.' });
+          }
+          if ((read || checking) && source.isDraft && req.query.revision !== undefined &&
               String(source.record.revision) !== req.query.revision) {
             return res.status(409).json({ success: false,
-              message: 'The course has changed. Close Content preview, reload the course and open Content preview again.' });
+              message: checking ? 'The course has changed. Reload the course and run the check again.' :
+                'The course has changed. Close Content preview, reload the course and open Content preview again.' });
           }
 
           var data = buildGeneratorData(source);
+          if (checking) {
+            return checkFields.light(data, db, function(error, fields) {
+              if (error) return handleError(res, error.statusCode || 500, error);
+              runCheck(res, fields, data.headerData && data.headerData.language, db, 'light', id);
+            });
+          }
           if (format === 'audioscript') {
             var selectedExtensions = data.pluginSelections && data.pluginSelections.extensions || [];
             if (!selectedExtensions.includes('audio')) {

@@ -34,6 +34,9 @@
       {{/with}}
     {{/ifValueEquals}}{{/ifValueEquals}}{{/ifValueEquals}}{{/ifValueEquals}}
 
+    {{#with (lookup @root.nodeMeta _id)}}
+      {{#if hasCheckFindings}}<span class="course-check-marker" role="status">{{t 'app.coursecheck'}}</span>{{/if}}
+    {{/with}}
     <span class="light-course-tree-node-actions">
       {{#ifValueEquals type "page"}}
         {{#with (lookup @root.nodeMeta _id)}}

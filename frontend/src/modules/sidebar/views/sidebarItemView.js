@@ -7,6 +7,8 @@ define(function(require) {
   var Backbone = require('backbone');
   var Helpers = require('core/helpers');
   var DocumentExportView = require('modules/editor/global/views/editorDocumentExportView');
+  var CourseCheckView = require('modules/lightCourseEditor/views/lightCourseCheckView');
+  var CourseCheckHighlights = require('modules/lightCourseEditor/courseCheckHighlights');
   var AITranslationView = require('modules/editor/global/views/editorAITranslationView');
   var TranslationManagementView = require('modules/editor/global/views/editorTranslationManagementView');
 
@@ -26,6 +28,7 @@ define(function(require) {
       'click button.editor-common-sidebar-preview': 'previewProject',
       'click button.editor-common-sidebar-preview-force': 'forcePreviewProject',
       'click button.editor-common-sidebar-export': 'exportProject',
+      'click button.editor-common-sidebar-course-check': 'showCourseCheck',
       'click button.editor-common-sidebar-document-export': 'showDocumentExport',
       'click button.editor-common-sidebar-ai-translate': 'showAITranslation',
       'click button.editor-common-sidebar-translations': 'showTranslations',
@@ -166,6 +169,22 @@ define(function(require) {
 
     exportProject: function() {
       Origin.trigger('editorCommon:export');
+    },
+
+    showCourseCheck: function() {
+      var course = Origin.editor.data.course;
+      Origin.trigger('modal:open', CourseCheckView, {
+        title: Origin.l10n.t('app.coursecheck'),
+        model: course,
+        isFull: true,
+        _shouldShowDoneButton: false,
+        onFindings: function(findings) {
+          Origin.editor.data._courseCheckResult = {
+            courseId: course.get('_id'), components: CourseCheckHighlights.byComponent(findings)
+          };
+          Origin.trigger('courseCheck:results');
+        }
+      });
     },
 
     showDocumentExport: function() {

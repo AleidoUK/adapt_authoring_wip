@@ -1,0 +1,22 @@
+{{#each sections}}
+{{#if dismissed}}<hr><h3>{{t 'app.coursecheckdismissed'}}</h3>{{/if}}
+{{#each groups}}
+<details class="course-check-category" data-category="{{name}}" data-section="{{#if ../dismissed}}dismissed{{else}}active{{/if}}">
+  <summary>{{name}} ({{findings.length}})</summary>
+  {{#each findings}}
+  <div class="course-check-finding">
+    <strong>{{location}}{{#if title}} - {{title}}{{/if}}</strong>
+    {{#if componentId}}<p>{{t 'app.coursecheckcomponentid'}}: {{componentId}}</p>{{/if}}
+    {{#if uniqueId}}<p>{{t 'app.lightcourseuniqueid'}}: {{uniqueId}}</p>{{/if}}
+    {{#if field}}<p>{{t 'app.coursecheckfield'}}: {{field}}</p>{{/if}}
+    <p>{{message}}</p>
+    {{#if excerpt}}<blockquote>{{excerpt}}</blockquote>{{/if}}
+    {{#if suggestion}}<p>{{suggestion}}</p>{{/if}}
+    <button type="button" class="btn secondary course-check-toggle" data-finding-id="{{id}}">
+      {{#if dismissed}}{{t 'app.coursecheckrestore'}}{{else}}{{t 'app.coursecheckdismiss'}}{{/if}}
+    </button>
+  </div>
+  {{/each}}
+</details>
+{{/each}}
+{{/each}}

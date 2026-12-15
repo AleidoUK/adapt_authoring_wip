@@ -75,6 +75,26 @@ function planFixture(change) {
   return planner.build(f.draft, f.version, f.catalog, f.defaults);
 }
 
+describe('conversion course check settings', function() {
+  it('inherits language settings from the saved version', function() {
+    var f = fixture();
+    f.draft.headerData.language = { variant: 'en-US', acronymFirstUseOnly: false, acronymExceptions: ['API'] };
+    f.version.headerSnapshot = copy(f.draft.headerData);
+    var result = planner.build(f.draft, f.version, f.catalog, f.defaults);
+    assert.deepStrictEqual(result.errors, []);
+    var course = result.records.find(function(record) { return record.type === 'course'; });
+    assert.deepStrictEqual(course.data._courseCheck, f.version.headerSnapshot.language);
+    assert(course.fields.includes('_courseCheck'));
+  });
+
+  it('requires a new version after language settings change', function() {
+    var f = fixture();
+    f.draft.headerData.language = { variant: 'en-US' };
+    var result = planner.build(f.draft, f.version, f.catalog, f.defaults);
+    assert(result.errors.some(function(error) { return /changes since this saved version/.test(error.message); }));
+  });
+});
+
 function splashFixture(f) {
   f.catalog.component.splash = f.catalog.component.graphic;
   f.catalog.component.splash.component = 'splash';

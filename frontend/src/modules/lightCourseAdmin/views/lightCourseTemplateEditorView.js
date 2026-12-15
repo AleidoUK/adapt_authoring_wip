@@ -73,7 +73,8 @@ define(function(require) {
       var $target = $(event.currentTarget);
       var key = $target.data('bind').split('.')[1];
       var headerData = this.model.get('headerData');
-      headerData.language[key] = $target.is(':checkbox') ? $target.is(':checked') : $target.val();
+      var value = $target.is(':checkbox') ? $target.is(':checked') : $target.val();
+      headerData.language[key] = key === 'acronymExceptions' ? languageSettings.parseExceptions(value) : value;
     },
 
     renderGlossaryResourcesHelp: function() {

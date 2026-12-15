@@ -7,6 +7,7 @@ define(function(require) {
   var FieldPreview = require('../fieldPreview');
   var ComponentLayout = require('../componentLayout');
   var LightCourseCommentsView = require('./lightCourseCommentsView');
+  var CourseCheckHighlights = require('../courseCheckHighlights');
 
   var HIERARCHY = { submenu: 'page', page: 'article', article: 'block', block: 'component' };
   var MAX_COMPONENTS_PER_BLOCK = 2;
@@ -116,6 +117,11 @@ define(function(require) {
       if (scrollToNodeId) this.scrollToNode(scrollToNodeId);
     },
 
+    setCheckFindings: function(findings) {
+      this.checkFields = CourseCheckHighlights.byComponent(findings);
+      this.renderTree();
+    },
+
     onToggleNodeClicked: function(event) {
       event.preventDefault();
       var nodeId = this.getNodeIdFromEvent(event);
@@ -162,7 +168,8 @@ define(function(require) {
           layout: node.type === 'component' ? node._layout || 'full' : undefined,
           hasComments: comments.length > 0,
           allCommentsResolved: comments.length > 0 && comments.every(function(comment) { return !!comment.parentId || comment.resolved; }),
-          fields: FieldPreview(node)
+          fields: FieldPreview(node, this.checkFields && this.checkFields[node._id]),
+          hasCheckFindings: node.type === 'component' && !!(this.checkFields && this.checkFields[node._id])
         };
         if (node.type === 'page') {
           out[node._id].atRoot = !parentId;
@@ -662,6 +669,7 @@ define(function(require) {
       var found = this.findNode(node._id);
       this.componentFormView = new LightCourseComponentFormView({
         model: formModel,
+        checkFields: found && _.isEqual(node, found.node) && this.checkFields && this.checkFields[node._id],
         lightCourseId: this.model.get('_id'),
         allowedLayouts: found && found.siblings.length > 1 ? ['left', 'right'] : ComponentLayout.values,
         includeAudio: (this.model.get('pluginSelections') && this.model.get('pluginSelections').extensions || []).indexOf('audio') !== -1,
@@ -730,6 +738,7 @@ define(function(require) {
         }
         updated.sort(function(a, b) { return a._layout === 'left' ? -1 : b._layout === 'left' ? 1 : 0; });
         found.siblings.splice.apply(found.siblings, [0, found.siblings.length].concat(updated));
+        if (this.checkFields) delete this.checkFields[nodeId];
       }
       this.presetRequestId = (this.presetRequestId || 0) + 1;
       this.openComponentNodeId = null;

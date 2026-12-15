@@ -3,6 +3,7 @@ define(function(require){
   var Origin = require('core/origin');
   var OriginView = require('core/views/originView');
   var Helpers = require('core/helpers');
+  var CourseCheckHighlights = require('modules/lightCourseEditor/courseCheckHighlights');
 
   var EditorOriginView = OriginView.extend({
     events: {
@@ -28,7 +29,8 @@ define(function(require){
 
       this.listenTo(Origin, {
         'sidebarFieldsetFilter:filterForm': this.filterForm,
-        'editorView:pasteCancel': this.hidePasteZones
+        'editorView:pasteCancel': this.hidePasteZones,
+        'courseCheck:results': this.renderCourseCheckMarker
       });
     },
 
@@ -37,7 +39,21 @@ define(function(require){
       if(this.model) {
         this.$el.attr('data-id', this.model.get('_id'));
       }
+      this.renderCourseCheckMarker();
       return this;
+    },
+
+    renderCourseCheckMarker: function() {
+      if (!this.model || !this.$el.is('.component')) return;
+      var target = this.$el.find('.editor-item-settings-inner').first();
+      target.children('.course-check-marker').remove();
+      var data = Origin.editor && Origin.editor.data;
+      var result = data && data._courseCheckResult;
+      var fields = result && data.course && result.courseId === data.course.get('_id') &&
+        result.components[this.model.get('_id')];
+      if (!fields) return;
+      target.append($('<span class="course-check-marker" role="status"></span>')
+        .text(Origin.l10n.t('app.coursecheck')));
     },
 
     postRender: function() {
@@ -45,6 +61,12 @@ define(function(require){
         return this.setViewToReady();
       }
       this.$('.form-container').append(this.form.el);
+      var data = Origin.editor && Origin.editor.data;
+      var result = data && data._courseCheckResult;
+      if (this.$el.is('.component-edit') && result && data.course &&
+          result.courseId === data.course.get('_id')) {
+        CourseCheckHighlights.mark(this.form, result.components[this.model.get('_id')] || [], this);
+      }
       this.scrollToPendingFieldset();
       // Set the delays going to stop jumping pages
       _.delay(_.bind(this.setViewToReady, this, 400));
@@ -168,7 +190,6 @@ define(function(require){
 
       this.form.commit();
       this.model.pruneAttributes();
-
       var attrs = this.getAttributesToSave();
       this.model.save(attrs, {
         patch: (attrs) ? true : false,
@@ -241,6 +262,13 @@ define(function(require){
     },
 
     onSaveSuccess: function() {
+      var data = Origin.editor && Origin.editor.data;
+      var result = data && data._courseCheckResult;
+      if (this.$el.is('.component-edit') && result && data.course &&
+          result.courseId === data.course.get('_id')) {
+        delete result.components[this.model.get('_id')];
+        Origin.trigger('courseCheck:results');
+      }
       Origin.trigger('editor:refreshData', _.bind(function() {
         Origin.router.navigateBack();
         this.remove();

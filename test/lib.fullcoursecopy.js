@@ -275,6 +275,10 @@ describe('full-course copy page references', function() {
       var course = new (db.getModel('course'))({ _translation: metadata });
       assert.deepStrictEqual(course.toObject()._translation, metadata);
       assert.strictEqual(course.toJSON({ transform: true, forExport: true })._translation, undefined);
+      var language = { variant: 'en-US', acronymFirstUseOnly: false, acronymExceptions: ['API'] };
+      var checkedCourse = new (db.getModel('course'))({ _courseCheck: language });
+      assert.deepStrictEqual(checkedCourse.toObject()._courseCheck, language);
+      assert.strictEqual(checkedCourse.toJSON({ transform: true, forExport: true })._courseCheck, undefined);
     } finally {
       await db.conn.close();
     }
@@ -579,6 +583,21 @@ describe('full-course copy page references', function() {
         var hook = h.hooks.find(function(item) { return item.action === action && item.type === 'course'; });
         var data = action === 'create' ? [{ _translation: {} }] : [{ _id: 'course' }, { _translation: {} }];
         hook.callback(data, function(error) { assert(error); });
+      });
+    });
+
+    it('validates course check language settings on create and update', function() {
+      var h = harness();
+      ['create', 'update'].forEach(function(action) {
+        var hook = h.hooks.find(function(item) { return item.action === action && item.type === 'course'; });
+        function validate(settings, expectedError) {
+          var value = { _courseCheck: settings };
+          var data = action === 'create' ? [value] : [{ _id: 'course' }, value];
+          hook.callback(data, function(error) { assert.strictEqual(Boolean(error), expectedError); });
+        }
+        validate({ variant: 'en-US', acronymExceptions: ['API'] }, false);
+        validate({ variant: 'fr-FR' }, true);
+        validate({ acronymExceptions: [123] }, true);
       });
     });
 

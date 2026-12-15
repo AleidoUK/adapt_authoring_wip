@@ -7,6 +7,7 @@ define(function(require) {
   var ComponentLayout = require('../componentLayout');
   var inlineListSchema = require('../inlineListSchema');
   var ideaLinks = require('../ideaLinks');
+  var CourseCheckHighlights = require('../courseCheckHighlights');
 
   /**
    * Renders the generic component field editor described in Phase 3/4's "Generic component-field
@@ -32,6 +33,7 @@ define(function(require) {
 
     preRender: function(options) {
       this.includeAudio = !!options.includeAudio;
+      this.checkFields = options.checkFields || [];
       this.lightCourseRefs = options.lightCourseRefs || null;
       this.allowedLayouts = options.allowedLayouts || ComponentLayout.values;
       LightCourseAssetContext.set(options.lightCourseId);
@@ -120,6 +122,7 @@ define(function(require) {
       this.model.schema = schema;
       this.form = new Backbone.Form({ model: this.model, schema: schema, fields: fields }).render();
       this.$('.light-course-component-form-inner').append(this.form.el);
+      CourseCheckHighlights.mark(this.form, this.checkFields || [], this);
       this.listenTo(this.form, 'change', this.updateIdeaTargets);
 
       if (isMissingPlugin) {

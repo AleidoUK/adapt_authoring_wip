@@ -25,7 +25,7 @@ var contentmanager = require('../../../lib/contentmanager'),
     translationImport = require('../../../lib/fullCourseTranslationImport'),
     translationBaseline = require('../../../lib/fullCourseTranslationBaseline'),
     azureCourseTranslation = require('../../../lib/azureCourseTranslation'),
-    usermanager = require('../../../lib/usermanager');
+    lightcourseValidation = require('../../../lib/lightcourse/validation');
 
 
 function CourseContent () {
@@ -42,6 +42,11 @@ CourseContent.prototype.prepareDatabaseSchema = function(schema) {
     throw new Error('The course database schema has incompatible translation metadata.');
   }
   schema.properties._translation = existing || { type: 'object', editorOnly: true };
+  var courseCheck = schema.properties._courseCheck;
+  if (courseCheck && (courseCheck.type !== 'object' || courseCheck.editorOnly !== true)) {
+    throw new Error('The course database schema has incompatible course check metadata.');
+  }
+  schema.properties._courseCheck = courseCheck || { type: 'object', editorOnly: true };
 };
 
 var DASHBOARD_COURSE_FIELDS = [
@@ -184,6 +189,10 @@ function initialize () {
     ['create', 'update'].forEach(function(action) {
       app.contentmanager.addContentHook(action, 'course', { when: 'pre' }, function(data, next) {
         var value = action === 'create' ? data[0] : data[1];
+        if (value && Object.prototype.hasOwnProperty.call(value, '_courseCheck')) {
+          var validationError = lightcourseValidation.validateLanguage(value._courseCheck);
+          if (validationError) return next(new Error(validationError));
+        }
         if (value && Object.prototype.hasOwnProperty.call(value, '_translation')) {
           return next(new Error('Translation metadata can only be changed by the translation service.'));
         }

@@ -9,6 +9,7 @@ define(function(require) {
   var LightCourseVersionNotesView = require('./lightCourseVersionNotesView');
   var LightCourseWordView = require('./lightCourseWordView');
   var LightCourseReadView = require('./lightCourseReadView');
+  var LightCourseCheckView = require('./lightCourseCheckView');
   var LightCourseConversionView = require('./lightCourseConversionView');
   var TagEditor = require('../tagEditor');
   var LightCourseClientView = require('./lightCourseClientView');
@@ -54,6 +55,7 @@ define(function(require) {
       'click .light-course-editor-auditlog': 'onAuditLogClicked',
       'click .light-course-editor-word': 'onWordClicked',
       'click .light-course-editor-read': 'onReadClicked',
+      'click .light-course-editor-course-check': 'onCourseCheckClicked',
       'click .light-course-editor-versions': 'onVersionsClicked',
       'click .light-course-editor-convert': 'onConvertClicked',
       'click .light-course-editor-edit-current-entry': 'onEditCurrentEntryClicked',
@@ -126,6 +128,25 @@ define(function(require) {
         prepare: function(callback) {
           if (self.model.isLocked()) return self.afterPendingSave(callback);
           self.autosave(callback);
+        }
+      });
+    },
+
+    onCourseCheckClicked: function(event) {
+      event.preventDefault();
+      var self = this;
+      Origin.trigger('modal:open', LightCourseCheckView, {
+        title: Origin.l10n.t('app.coursecheck'),
+        model: this.model,
+        _shouldShowDoneButton: false,
+        prepare: function(callback) {
+          if (self.model.isLocked()) return self.afterPendingSave(callback);
+          self.autosave(callback);
+        },
+        onFindings: function(findings, revision) {
+          if (self._removed || self._autosaveInFlight || self._autosavePending ||
+              self.model.get('revision') !== revision) return false;
+          self.treeView.setCheckFindings(findings);
         }
       });
     },

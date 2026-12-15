@@ -118,6 +118,7 @@ define(function(require) {
         target = target[path[i]];
       }
       var value = $target.is(':checkbox') ? $target.is(':checked') : $target.val();
+      if (path.join('.') === 'language.acronymExceptions') value = languageSettings.parseExceptions(value);
       target[path[path.length - 1]] = value;
       Origin.trigger('lightCourseEditor:autosave');
     },

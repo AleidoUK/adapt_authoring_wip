@@ -61,6 +61,18 @@ function flatten(fields) {
 }
 
 describe('populated light course tree fields (isolated)', function() {
+  it('highlights only the preview fields identified by their exact nested paths', function() {
+    var node = { type: 'component', _component: 'text', body: 'Main',
+      items: [{ title: 'First', body: 'First body' }, { title: 'Second', body: 'Second body' }] };
+    var fields = flatten(preview(node, ['body', 'items[1].body']));
+    assert.deepStrictEqual(copy(fields.filter(function(field) { return field.highlighted; }).map(function(field) {
+      return field.value;
+    })), ['Main', 'Second body']);
+    var template = Handlebars.compile(fs.readFileSync(path.join(ROOT,
+      'frontend/src/modules/lightCourseEditor/templates/partials/part_lightCourseTreeField.hbs'), 'utf8'));
+    assert(template(fields.find(function(field) { return field.value === 'Main'; })).includes('course-check-preview-field'));
+  });
+
   it('shows the component screenshot below the title and before body content without exposing its asset ID as text', function() {
     var node = { type: 'component', _component: 'text', body: '<p>Body</p>',
       screenshotAssetId: '1234567890abcdef12345678', title: 'Title' };

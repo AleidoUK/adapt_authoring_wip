@@ -87,7 +87,19 @@ At the top of every light course sits a set of header sections aimed at reviewer
 
 **Terminology** lets the editor choose the words the course should use: Section or Topic, Course or Module, and Assessment or Quiz.
 
-**Language** records UK or US English and whether an acronym's full title should be used only on first use. These settings are guidance only; they do not check or change course content. UK English and the acronym option are selected by default. Templates can also set them for new courses, and light-course Word exports include them.
+**Language** records UK or US English, whether an acronym's full title should be used only on first use, and familiar acronyms to exclude from that check. Separate exceptions with commas, semicolons or spaces. UK English and the acronym option are selected by default. Templates can also set these for new courses. The saved version's settings carry through when converting to a Full Course.
+
+### Course check
+
+Use **Course check** in the Light Course toolbar or the Full Course editor sidebar, above **Export document**. Full Courses can also change their Language settings in the check window; changed settings are saved before checking. The Light Course check first saves the draft and reports a conflict rather than checking a different revision.
+
+The check reads learner-facing course structure and component content, glossary, resources and help. Acronym checks exclude glossary and resource content; other checks still include them. It does not check course header information, developer or graphics notes, or client documents. Results are grouped into expandable categories, show the available location, component ID, Unique ID and title, and can be exported using **Download suggestions**. Affected components show a Course check label, and their affected fields are highlighted. List item headings indicate when a nested field has a finding. These indicators reflect the last check, not live validation. Saving a component clears its indicators to avoid highlighting the wrong fields after list changes; run the check again to see any remaining findings.
+
+Dismiss a suggestion to move it to the **Dismissed** section, or restore it to the active list. Dismissals are shared with course editors and remembered across checks. Only active suggestions contribute to component labels and field highlights. Changing the affected field can cause a finding to appear as active again. The CSV includes both active and dismissed findings with their status. Dismissing or restoring requires permission to update the course.
+
+All analysis and dictionaries run locally; the check does not send content to an external service or change course text. Findings are suggestions, not a proofread: dictionaries can flag names and specialist terms, and rules cannot reliably detect every typo, malformed HTML fragment, missing letter or instruction-format inconsistency. Instruction button-label comparisons currently recognise quoted labels. Review all suggestions in context.
+
+The checker uses the locally installed `nspell`, `dictionary-en` and `dictionary-en-gb` packages. An existing server must be restarted after deployment to load the routes and the editor-only Full Course settings schema; no database migration is required.
 
 **Buttons** is where the editor picks an icon for Next, Back, Menu, Help, Side Drawer and Reflection from the Vanilla font icons supported by each control; the first option listed is always the default. A linked choice records which style of help screen is needed - a pop-up with icons and explanations, or a graphic walkthrough of the course with pop-up labels. Unlike the rest of this header, the chosen button icons do carry through to the full course's navigation when it is converted, wherever the resulting theme and menu support them.
 

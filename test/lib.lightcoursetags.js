@@ -55,7 +55,8 @@ function harness(tags, locked, useTemplate) {
   state.view = Object.assign(Object.create(proto), {
     model: new Model({ _id: 'course', tags: tags || [], conversionStatus: locked ? 'converted' : 'none' }),
     $: function() { return input; },
-    treeView: { getContentTree: function() { return { children: [] }; }, remove: function() {} },
+    treeView: { getContentTree: function() { return { children: [] }; }, remove: function() {},
+      clearCheckFindings: function() {} },
     autosave: function() { state.saves++; state.saved = this.assembleSaveData(); }
   });
   state.proto = proto;

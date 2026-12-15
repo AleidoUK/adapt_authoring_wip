@@ -12,6 +12,7 @@ var generator = require('../lib/lightcourse/documentGenerator');
 var documentImport = require('../lib/lightcourse/documentImport');
 var wordImages = require('../lib/lightcourse/wordImages');
 var ROOT = path.join(__dirname, '..');
+var courseCheckHighlights = require('../frontend/src/modules/lightCourseEditor/courseCheckHighlights');
 var IMAGE = '1234567890abcdef12345678';
 var png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYZkAAAAASUVORK5CYII=', 'base64');
 var text = { type: 'string', translatable: true };
@@ -119,6 +120,67 @@ function renderPreview(content) {
 }
 
 describe('full-course content preview', function() {
+  it('collects full-course checker fields with component identity and location', async function() {
+    var h = fixture();
+    h.records.component[1].developerNotes = 'Private notes';
+    h.records.config[0]._enabledExtensions.resources = { targetAttribute: '_resources' };
+    h.records.config[0]._enabledExtensions.glossary = { targetAttribute: '_glossary' };
+    h.course._extensions._help._popup = { title: 'Help popup', body: 'Popup content' };
+    h.course._extensions._resources = { _resourcesItems: [
+      { title: 'Resource', description: 'Resource content', filename: 'resource.pdf', _link: 'https://example.test' }
+    ] };
+    h.course._extensions._glossary = { _glossaryItems: [{ term: 'Torque', description: 'Turning force' }] };
+    h.plugins.extensiontype[0].properties.pluginLocations.properties.course.properties._help.properties._popup = {
+      type: 'object', properties: { title: text, body: text }
+    };
+    h.plugins.extensiontype.push.apply(h.plugins.extensiontype, ['resources', 'glossary'].map(function(name) {
+      var properties = {};
+      properties['_' + name] = { type: 'object', properties: {} };
+      return { extension: name, properties: { pluginLocations: { properties: {
+        course: { properties: properties }
+      } } } };
+    }));
+    var result = await require('../lib/lightcourse/courseCheckFields').full(h.course, h.db, h.schemaDb, h.schemas);
+    var body = result.find(function(field) { return field.nodeId === 'left' && field.field === 'body'; });
+    assert(body);
+    assert.strictEqual(body.componentId, 'left');
+    assert.strictEqual(body.componentType, 'text');
+    assert.strictEqual(body.uniqueId, 'c-01');
+    assert(body.location.includes('First page'));
+    assert.deepStrictEqual(body.ancestorIds, ['block', 'article', 'page-1']);
+    assert(result.some(function(field) { return field.text === '<p>Help text</p>'; }));
+    assert(result.some(function(field) { return field.text === 'Popup content' && field.location.includes('Help'); }));
+    assert(result.some(function(field) { return field.text === 'Resource content' && field.location.includes('Resources'); }));
+    assert(result.some(function(field) { return field.text === 'Turning force' && field.location.includes('Glossary'); }));
+    assert(result.some(function(field) { return field.nodeId === 'article' && field.text === 'Article title'; }));
+    assert(result.some(function(field) { return field.nodeId === 'left' && field.text === 'Component image'; }));
+    assert(!result.some(function(field) { return /Private notes|resource\.pdf|example\.test/.test(field.text); }));
+    h.course._extensions._glossary._glossaryItems.push({
+      term: 'LMS', description: 'Learning Management System (LMS)  text.'
+    });
+    h.course._extensions._resources._resourcesItems.push({
+      title: 'ERP', description: 'Enterprise Resource Planning (ERP)  text.'
+    });
+    h.course._extensions._help._popup.body = 'Use ERP now.';
+    result = await require('../lib/lightcourse/courseCheckFields').full(h.course, h.db, h.schemaDb, h.schemas);
+    result = require('../lib/lightcourse/courseCheckDismissals').indexFields(result);
+    var findings = require('../lib/lightcourse/courseCheck').check(result, { variant: 'en-GB', acronymFirstUseOnly: true });
+    assert.strictEqual(require('../lib/lightcourse/courseCheckDismissals').identify(findings, result).length, findings.length);
+    assert(!findings.some(function(item) {
+      return item.category === 'Acronyms' && /^(Glossary|Resources)/.test(item.location);
+    }));
+    ['Glossary', 'Resources'].forEach(function(location) {
+      assert(findings.some(function(item) {
+        return item.category === 'Spacing' && item.location.startsWith(location);
+      }));
+    });
+    assert(findings.some(function(item) {
+      return item.category === 'Acronyms' && item.location.includes('Help') && /ERP/.test(item.message);
+    }));
+    delete h.records.config[0]._enabledExtensions.id;
+    result = await require('../lib/lightcourse/courseCheckFields').full(h.course, h.db, h.schemaDb, h.schemas);
+    assert.strictEqual(result.find(function(field) { return field.nodeId === 'left' && field.field === 'body'; }).uniqueId, '');
+  });
   it('adds the same page breakdown to the storyboard and preview Word documents', async function() {
     var h = fixture();
     h.records.contentobject[1].title = 'Internal page title';
@@ -1026,20 +1088,41 @@ function routeHarness() {
     assert.strictEqual(query._tenantId, 'tenant');
     callback(h.readError, h.course ? [h.course] : []);
   } };
+  var dismissed = new Set();
+  db.conn = { db: { collection: function() { return {
+    find: function(query) { return { toArray: async function() {
+      if (h.storageError) throw h.storageError;
+      return query._id.$in.filter(function(id) { return dismissed.has(id); }).map(function(id) { return { _id: id }; });
+    } }; },
+    updateOne: async function(query) { if (h.storageError) throw h.storageError; dismissed.add(query._id); },
+    deleteOne: async function(query) { dismissed.delete(query._id); }
+  }; } } };
   load('routes/document-export/index.js', {
-    express: function() { return { get: function(route, callback) { h.routes[route] = callback; } }; },
+    express: function() { return { get: function(route, callback) { h.routes[route] = callback; },
+      post: function(route, callback) { h.routes[route] = callback; } }; },
     '../../lib/database': { getDatabase: function(callback, tenant) {
       assert(['tenant', 'master'].includes(tenant)); callback(null, tenant === 'master' ? schemaDb : db);
     } },
     '../../lib/permissions': {
       ignoreRoute: function() {}, buildResourceString: function(tenant, resource) { return tenant + resource; },
       hasPermission: function(user, action, resource, callback) {
-        assert.strictEqual(action, 'read'); callback(null, h.roleAllowed);
+        assert(['read', 'update'].includes(action)); callback(null, h.roleAllowed && (action !== 'update' || h.updateAllowed !== false));
       }
     },
     '../../lib/usermanager': { getCurrentUser: function() { return h.user; } },
     '../../lib/configuration': { getConfig: function(key) { assert.strictEqual(key, 'dbName'); return 'master'; } },
     '../../lib/logger': { log: function() {} }, '../../lib/lightcourse/documentGenerator': {},
+    '../../lib/lightcourse/courseCheckFields': { full: async function() {
+      h.generated++;
+      if (h.generateError) throw h.generateError;
+      return [{ text: 'Content', field: 'body' }];
+    } },
+    '../../lib/lightcourse/courseCheckRunner': { run: async function(fields, settings) {
+      h.checkSettings = settings;
+      return [{ category: 'Spacing', message: 'Review spacing', field: 'body',
+        _courseCheckSourceIndex: fields[0]._courseCheckSourceIndex }];
+    } },
+    '../../lib/lightcourse/courseCheckDismissals': require('../lib/lightcourse/courseCheckDismissals'),
     '../../lib/fullCourseTranslationInventory': { build: async function(course, actualDb, actualSchemaDb) {
       h.generated++;
       assert.strictEqual(actualDb, db);
@@ -1069,7 +1152,9 @@ function routeHarness() {
     '../../': function() { return { contentmanager: {
       _contentSchemas: {}, getContentPlugin: function(type, callback) {
         assert.strictEqual(type, 'course');
-        callback(null, { hasPermission: function(action, user, tenant, course, next) { next(null, h.courseAllowed); } });
+        callback(null, { hasPermission: function(action, user, tenant, course, next) {
+          next(null, h.courseAllowed && (action !== 'update' || h.pluginUpdateAllowed !== false));
+        } });
       },
       create: function() { assert.fail('Full storyboard exports must not create light-course records'); }
     } }; }
@@ -1082,17 +1167,61 @@ function routeHarness() {
         send: function(output) { resolve({ status: this.code, output: output, headers: this.headers }); },
         json: function(body) { resolve({ status: this.code, body: body, headers: this.headers }); }
       };
-      h.routes['/document-export/:tenant/:id/' + (preview === 'translation' ? 'translation' :
+      h.routes['/document-export/:tenant/:id/' + (preview === 'check' ? 'course-check/full' : preview === 'translation' ? 'translation' :
         preview === 'audio' ? 'audio-script.docx' : preview ? 'content-preview' : 'storyboard.docx')]({
         params: { tenant: tenant || 'tenant', id: 'course' }, query: query || {}
       }, res);
     });
   };
   h.requestPreview = function(query) { return h.request('tenant', query, true); };
+  h.dismiss = function(body, type, tenant) {
+    return new Promise(function(resolve) {
+      var res = { code: 200, status: function(code) { this.code = code; return this; },
+        setHeader: function() {}, json: function(value) { resolve({ status: this.code, body: value }); } };
+      h.routes['/document-export/:tenant/:id/course-check/:type/dismissals']({
+        params: { tenant: tenant || 'tenant', id: 'course', type: type || 'full' },
+        body: body, is: function() { return true; }
+      }, res);
+    });
+  };
   return h;
 }
 
 describe('full-course storyboard route', function() {
+  it('saves and restores dismissals only with update and course-sharing permission', async function() {
+    var h = routeHarness();
+    var checked = await h.request('tenant', {}, 'check');
+    var body = { findingId: checked.body.findings[0].id, dismissed: true };
+    assert.strictEqual((await h.dismiss(body, 'full', 'other')).status, 401);
+    h.updateAllowed = false; assert.strictEqual((await h.dismiss(body)).status, 403);
+    h.updateAllowed = true; h.pluginUpdateAllowed = false; assert.strictEqual((await h.dismiss(body)).status, 403);
+    h.pluginUpdateAllowed = true;
+    assert.strictEqual((await h.dismiss({ findingId: 'bad', dismissed: true })).status, 400);
+    assert.strictEqual((await h.dismiss(body)).status, 200);
+    assert.strictEqual((await h.request('tenant', {}, 'check')).body.findings[0].dismissed, true);
+    body.dismissed = false;
+    assert.strictEqual((await h.dismiss(body)).status, 200);
+    assert.strictEqual((await h.request('tenant', {}, 'check')).body.findings[0].dismissed, false);
+    h.storageError = new Error('Dismissal storage unavailable');
+    assert.strictEqual((await h.dismiss(Object.assign({}, body, { dismissed: true }))).status, 500);
+    var failedCheck = await h.request('tenant', {}, 'check');
+    assert.strictEqual(failedCheck.status, 500);
+    assert.strictEqual(failedCheck.body.message, 'Dismissal storage unavailable');
+  });
+  it('checks a full course only after role, tenant and course-sharing permissions', async function() {
+    var h = routeHarness();
+    h.course._courseCheck = { variant: 'en-US', acronymExceptions: ['API'] };
+    var result = await h.request('tenant', {}, 'check');
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.body.findings[0].category, 'Spacing');
+    assert.strictEqual(result.headers['Cache-Control'], 'no-store');
+    assert.strictEqual(h.checkSettings.variant, 'en-US');
+    h.roleAllowed = false;
+    assert.strictEqual((await h.request('tenant', {}, 'check')).status, 403);
+    h.roleAllowed = true; h.courseAllowed = false;
+    assert.strictEqual((await h.request('tenant', {}, 'check')).status, 403);
+    assert.strictEqual((await h.request('other', {}, 'check')).status, 401);
+  });
   it('downloads DOCX using course access, tenant data, master schemas and a safe tagged filename', async function() {
     var h = routeHarness(), result = await h.request();
     assert.strictEqual(result.status, 200);
@@ -1237,6 +1366,196 @@ describe('full-course audio script', function() {
 });
 
 describe('full-course document export overlay (isolated)', function() {
+  it('closes the course check modal and aborts a pending request', function() {
+    var aborted = 0, removed = 0, closed = 0, scrollRestored = 0;
+    var origin = { trigger: function(event) {
+      if (event === 'modal:closed') closed++;
+    } };
+    var checkProto = load('frontend/src/modules/lightCourseEditor/views/lightCourseCheckView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(value) { return value; }, prototype: { remove: function() { removed++; } } },
+      '../languageSettings': {}, '../courseCheckResults': {}
+    });
+    var modalProto = load('frontend/src/modules/modal/views/modalView.js', { 'core/origin': origin }, {
+      Backbone: { View: { extend: function(value) { return value; } } },
+      $: function() { return { removeClass: function(name) {
+        assert.strictEqual(name, 'no-scroll'); scrollRestored++;
+      } }; }
+    });
+    var check = Object.create(checkProto);
+    check.request = { abort: function() { assert(check.disposed); aborted++; } };
+    var modal = Object.create(modalProto);
+    modal.modalView = check;
+    modal.options = {};
+    modal.remove = function() { removed++; };
+    var prevented = false;
+    modal.onCloseButtonClicked({ preventDefault: function() { prevented = true; } });
+    assert(prevented);
+    assert.strictEqual(aborted, 1);
+    assert.strictEqual(removed, 2);
+    assert.strictEqual(closed, 1);
+    assert.strictEqual(scrollRestored, 1);
+  });
+
+  it('marks only affected Full Course components without a count', function() {
+    var appended, count = 0;
+    var origin = { editor: { data: { course: new Backbone.Model({ _id: 'course' }),
+      _courseCheckResult: { courseId: 'course', components: { component: ['body'] } } } },
+      l10n: { t: function() { return 'Course check'; } } };
+    var target = { first: function() { return this; }, children: function() {
+      return { remove: function() { appended = null; } };
+    }, append: function(value) { appended = value.textValue; } };
+    var proto = load('frontend/src/modules/editor/global/views/editorOriginView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(value) { return value; } },
+      'core/helpers': {},
+      'modules/lightCourseEditor/courseCheckHighlights': courseCheckHighlights
+    }, { $: function() { return { attr: function() { return this; },
+      text: function(value) { this.textValue = value; return this; } }; } });
+    var view = Object.create(proto);
+    view.model = new Backbone.Model({ _id: 'component' });
+    view.$el = { is: function() { return true; }, find: function() { count++; return target; } };
+    view.renderCourseCheckMarker();
+    assert.strictEqual(appended, 'Course check');
+    delete origin.editor.data._courseCheckResult;
+    view.renderCourseCheckMarker();
+    assert.strictEqual(appended, null);
+    assert.strictEqual(count, 2);
+    view.$el.is = function() { return false; };
+    view.renderCourseCheckMarker();
+    assert.strictEqual(count, 2);
+  });
+
+  it('highlights Full Course component forms and clears only a successfully saved component', function() {
+    var classes = [], events = [];
+    var body = { $el: { addClass: function(name) { classes.push(name); } }, editor: {} };
+    var result = { courseId: 'course', components: { component: ['body'], other: ['title'] } };
+    var origin = { editor: { data: { course: new Backbone.Model({ _id: 'course' }), _courseCheckResult: result } },
+      trigger: function(event) { events.push(event); } };
+    var proto = load('frontend/src/modules/editor/global/views/editorOriginView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(value) { return value; } },
+      'core/helpers': {},
+      'modules/lightCourseEditor/courseCheckHighlights': courseCheckHighlights
+    }, { _: { bind: function(fn, context) { return fn.bind(context); }, delay: function() {} } });
+    var view = Object.assign(Object.create(proto), {
+      model: new Backbone.Model({ _id: 'component' }), form: { fields: { body: body }, el: {} },
+      $el: { is: function(selector) { return selector === '.component-edit'; } },
+      $: function() { return { append: function() {} }; },
+      scrollToPendingFieldset: function() {}, setViewToReady: function() {}
+    });
+    view.postRender();
+    assert.deepStrictEqual(classes, ['course-check-field']);
+    view.onSaveSuccess();
+    assert.deepStrictEqual(result.components, { other: ['title'] });
+    assert.deepStrictEqual(events, ['courseCheck:results', 'editor:refreshData']);
+  });
+
+  it('waits for saves, rejects stale check results and saves changed Full Course language settings', function() {
+    var elements = {}, requests = [], saveOptions, saved, flagged = 0;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        value: '', checked: false,
+        prop: function(key, value) { if (arguments.length === 1) return this[key]; this[key] = value; return this; },
+        val: function(value) { if (!arguments.length) return this.value; this.value = value; return this; },
+        text: function(value) { this.value = value; return this; },
+        empty: function() { this.value = ''; return this; },
+        html: function(value) { this.value = value; return this; }
+      });
+    }
+    var jquery = { ajax: function(options) {
+      var request = { options: options, done: function(callback) { this.success = callback; return this; },
+        fail: function(callback) { this.failure = callback; return this; } };
+      requests.push(request); return request;
+    } };
+    var origin = { sessionModel: { get: function() { return 'tenant'; } },
+      l10n: { t: function(key) { return key; } } };
+    var proto = load('frontend/src/modules/lightCourseEditor/views/lightCourseCheckView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(value) { return value; }, prototype: { remove: function() {} } },
+      '../languageSettings': require('../frontend/src/modules/lightCourseEditor/languageSettings'),
+      '../courseCheckResults': require('../frontend/src/modules/lightCourseEditor/courseCheckResults')
+    }, { $: jquery, Handlebars: { templates: { lightCourseCheckResults: function() { return 'results'; } } } });
+    var view = Object.create(proto);
+    view.$ = element; view.$el = { attr: function() {} };
+    view.model = new Backbone.Model({ _id: 'course', revision: 3 });
+    view.prepare = function(callback) { callback({ responseJSON: { message: 'Save failed' } }); };
+    view.run();
+    assert.strictEqual(requests.length, 0);
+    assert.strictEqual(element('.course-check-status').value, 'Save failed');
+    view.prepare = function(callback) { callback(); };
+    view.onFindings = function() { flagged++; return false; };
+    view.run();
+    assert(requests[0].options.url.includes('course-check/light?revision=3'));
+    requests[0].success({ findings: [{ category: 'Spacing', id: 'a'.repeat(64), dismissed: false }] });
+    assert.strictEqual(view.findings, null);
+    assert.strictEqual(element('.course-check-status').value, 'app.coursecheckstale');
+    view.onFindings = function() { flagged++; };
+    view.run();
+    requests[1].success({ findings: [{ category: 'Spacing', id: 'a'.repeat(64), dismissed: false }] });
+    assert.strictEqual(flagged, 2);
+    assert.strictEqual(view.findings.length, 1);
+    assert.strictEqual(element('.course-check-download').disabled, false);
+
+    view.isFull = true;
+    view.model.save = function(data, options) { saved = data; saveOptions = options; };
+    element('.course-check-variant').val('en-US');
+    element('.course-check-acronym').prop('checked', false);
+    element('.course-check-exceptions').val('api, LMS');
+    view.run();
+    assert.strictEqual(saved._courseCheck.variant, 'en-US');
+    assert.deepStrictEqual(Array.from(saved._courseCheck.acronymExceptions), ['API', 'LMS']);
+    assert.strictEqual(requests.length, 2);
+    saveOptions.success();
+    assert(requests[2].options.url.endsWith('course-check/full'));
+  });
+
+  it('moves findings only after a successful dismissal or restore and updates component indicators', function() {
+    var requests = [], elements = {}, rendered, marked;
+    function element(selector) {
+      return elements[selector] || (elements[selector] = {
+        prop: function() { return this; }, text: function(value) { this.value = value; return this; },
+        html: function(value) { this.value = value; return this; }, each: function() { return this; }
+      });
+    }
+    function jquery(target) { return { attr: function() { return target.id; } }; }
+    jquery.ajax = function(options) {
+      var request = { options: options, done: function(callback) { this.success = callback; return this; },
+        fail: function(callback) { this.failure = callback; return this; } };
+      requests.push(request); return request;
+    };
+    var origin = { sessionModel: { get: function() { return 'tenant'; } },
+      l10n: { t: function(key) { return key; } } };
+    var proto = load('frontend/src/modules/lightCourseEditor/views/lightCourseCheckView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(value) { return value; }, prototype: { remove: function() {} } },
+      '../languageSettings': require('../frontend/src/modules/lightCourseEditor/languageSettings'),
+      '../courseCheckResults': require('../frontend/src/modules/lightCourseEditor/courseCheckResults')
+    }, { $: jquery, Handlebars: { templates: { lightCourseCheckResults: function(context) {
+      rendered = context; return 'results';
+    } } } });
+    var finding = { id: 'a'.repeat(64), category: 'Spacing', componentId: 'component', field: 'body', dismissed: false };
+    var view = Object.assign(Object.create(proto), {
+      $: element, $el: { attr: function() {} }, model: new Backbone.Model({ _id: 'course' }),
+      checkRevision: 3, findings: [finding], onFindings: function(items) { marked = items; }
+    });
+    function click() { view.toggleDismissal({ preventDefault: function() {}, currentTarget: { id: finding.id } }); }
+    click();
+    assert.strictEqual(finding.dismissed, false);
+    assert.deepStrictEqual(JSON.parse(requests[0].options.data), { findingId: finding.id, dismissed: true, revision: 3 });
+    requests[0].failure({ responseJSON: { message: 'Not permitted' } });
+    assert.strictEqual(finding.dismissed, false);
+    assert.strictEqual(element('.course-check-status').value, 'Not permitted');
+    click(); requests[1].success({ success: true });
+    assert.strictEqual(finding.dismissed, true);
+    assert.strictEqual(marked.length, 0);
+    assert.strictEqual(rendered.sections[1].dismissed, true);
+    click(); requests[2].success({ success: true });
+    assert.strictEqual(finding.dismissed, false);
+    assert.strictEqual(marked.length, 1);
+    assert.strictEqual(rendered.sections.length, 1);
+  });
+
   it('only checks AI translation availability when the feature is enabled', function() {
     var requests = [], button = { length: 1, hidden: true, prop: function(key, value) { this[key] = value; } };
     var origin = { constants: {}, sessionModel: { get: function() { return 'tenant'; } } };
@@ -1251,6 +1570,8 @@ describe('full-course document export overlay (isolated)', function() {
       'core/origin': origin, 'core/views/originView': { extend: function(value) { return value; } },
       './sidebarFieldsetFilterView': {}, backbone: {}, 'core/helpers': {},
       'modules/editor/global/views/editorDocumentExportView': {},
+      'modules/lightCourseEditor/views/lightCourseCheckView': {},
+      'modules/lightCourseEditor/courseCheckHighlights': courseCheckHighlights,
       'modules/editor/global/views/editorAITranslationView': {},
       'modules/editor/global/views/editorTranslationManagementView': {}
     }, { $: jquery, window: {} });
@@ -1290,22 +1611,29 @@ describe('full-course document export overlay (isolated)', function() {
     } finally { config.conf = previous; }
   });
 
-  it('opens the document overlay beneath source export', function() {
+  it('opens course check from the sidebar above the document overlay', function() {
     var template = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/partials/part_editorCommon.hbs'), 'utf8');
     assert(template.indexOf('editor-common-sidebar-document-export') > template.indexOf('editor-common-sidebar-export'));
+    assert(template.indexOf('editor-common-sidebar-course-check') > template.indexOf('editor-common-sidebar-export'));
+    assert(template.indexOf('editor-common-sidebar-course-check') < template.indexOf('editor-common-sidebar-document-export'));
     assert(template.indexOf('editor-common-sidebar-ai-translate') > template.indexOf('editor-common-sidebar-document-export'));
     assert(template.indexOf('editor-common-sidebar-document-export') < template.indexOf('class="separator"'));
     assert(!template.includes('editor-common-sidebar-storyboard'));
-    var opened, modalView = {}, aiView = {}, managementView = {}, course = new Backbone.Model({ _id: 'course' });
+    var exportTemplate = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/editor/global/templates/editorDocumentExport.hbs'), 'utf8');
+    assert(!exportTemplate.includes('editor-document-course-check'));
+    var opened, modalView = {}, checkView = {}, aiView = {}, managementView = {};
+    var course = new Backbone.Model({ _id: 'course' }), editorData = { course: course };
     var proto = load('frontend/src/modules/sidebar/views/sidebarItemView.js', {
       'core/origin': {
-        editor: { data: { course: course } },
+        editor: { data: editorData },
         l10n: { t: function(key) { return key; } },
         trigger: function(event, view, options) { opened = { event: event, view: view, options: options }; }
       },
       'core/views/originView': { extend: function(proto) { return proto; } },
       './sidebarFieldsetFilterView': {}, backbone: {}, 'core/helpers': {},
       'modules/editor/global/views/editorDocumentExportView': modalView,
+      'modules/lightCourseEditor/views/lightCourseCheckView': checkView,
+      'modules/lightCourseEditor/courseCheckHighlights': courseCheckHighlights,
       'modules/editor/global/views/editorAITranslationView': aiView,
       'modules/editor/global/views/editorTranslationManagementView': managementView
     });
@@ -1314,6 +1642,17 @@ describe('full-course document export overlay (isolated)', function() {
     assert.strictEqual(opened.view, modalView);
     assert.strictEqual(opened.options.model, course);
     assert.strictEqual(opened.options._shouldShowDoneButton, false);
+    proto[proto.events['click button.editor-common-sidebar-course-check']]();
+    assert.strictEqual(opened.event, 'modal:open');
+    assert.strictEqual(opened.view, checkView);
+    assert.strictEqual(opened.options.model, course);
+    assert.strictEqual(opened.options.isFull, true);
+    opened.options.onFindings([{ nodeId: 'component', componentId: 'component', field: 'body',
+      ancestorIds: ['block', 'article'] }, { nodeId: 'article', field: 'body' }]);
+    assert.strictEqual(opened.event, 'courseCheck:results');
+    assert.deepStrictEqual(copy(editorData._courseCheckResult), {
+      courseId: 'course', components: { component: ['body'] }
+    });
     proto[proto.events['click button.editor-common-sidebar-ai-translate']]();
     assert.strictEqual(opened.view, aiView);
     assert.strictEqual(opened.options.model, course);
