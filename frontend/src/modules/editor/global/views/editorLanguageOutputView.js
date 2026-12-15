@@ -44,6 +44,8 @@ define(function(require) {
     setBusy: function(busy) {
       this.busy = busy;
       this.$('button, input').prop('disabled', busy);
+      this.$('.editor-language-output-submit').text(text(this.kind === 'publish' ?
+        (busy ? 'downloading' : 'download') : (busy ? 'exporting' : 'export')));
       Origin.trigger(busy ? 'modal:disableCancelButton' : 'modal:enableCancelButton');
     },
 
@@ -83,9 +85,15 @@ define(function(require) {
           reader.readAsText(request.response);
           return;
         }
+        var disposition = request.getResponseHeader('Content-Disposition') || '';
+        var match = /filename="([^"]+)"/i.exec(disposition) || /filename=([^;\s]+)/i.exec(disposition);
+        if (!match) {
+          self.setBusy(false);
+          return self.message(text('errorgeneric'));
+        }
         var url = URL.createObjectURL(request.response), link = document.createElement('a');
         link.href = url;
-        link.download = self.kind === 'publish' ? 'published-courses.zip' : 'course-source.zip';
+        link.download = match[1];
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);

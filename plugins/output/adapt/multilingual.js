@@ -222,18 +222,22 @@ async function shareEnglishAssets(versions, destination) {
   for (const candidate of candidates) {
     if (candidate.referenced) continue;
     const escaped = candidate.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const longerNames = files.filter(file => file.version === candidate.file.version && file !== candidate.file)
+    candidate.longerNames = files.filter(file => file.version === candidate.file.version && file !== candidate.file)
       .map(file => encodeURIComponent(file.name)).filter(name => name.startsWith(encodeURIComponent(candidate.file.name)))
       .map(name => name.slice(encodeURIComponent(candidate.file.name).length));
-    const longer = longerNames.length ?
-      '(?!' + longerNames.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')' : '';
+    const longer = candidate.longerNames.length ?
+      '(?!' + candidate.longerNames.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')' : '';
     const expression = new RegExp('(^|[^a-zA-Z0-9._~%+\\-/])' + escaped + longer + '(?![a-zA-Z0-9._~%+\\-/])', 'g');
     for (const version of versions) {
       const json = JSON.stringify(version.json);
       version.json = JSON.parse(json.replace(expression, (match, prefix) => prefix + candidate.to));
     }
+  }
+
+  for (const candidate of candidates) {
+    if (candidate.referenced) continue;
     let remaining = JSON.stringify(versions).toLowerCase().split(candidate.to.toLowerCase()).join('');
-    longerNames.forEach(suffix => {
+    candidate.longerNames.forEach(suffix => {
       const longerPath = (candidate.from + suffix).toLowerCase();
       remaining = remaining.split(longerPath).join('');
     });

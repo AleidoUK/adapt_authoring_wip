@@ -178,6 +178,33 @@ describe('multilingual output preparation', function() {
       }
     });
 
+    it('cleans up shared assets in every language after rewriting all language URLs', async function() {
+      for (var order of [['en', 'es', 'fr'], ['fr', 'es', 'en']]) {
+        var directory = await fs.mkdtemp(path.join(os.tmpdir(), 'adapt-shared-languages-test-'));
+        var versions = order.map(function(code) {
+          return { json: { config: { _defaultLanguage: code }, course: {
+            image: 'course/' + code + '/assets/shared.png'
+          } } };
+        });
+        try {
+          for (var code of order) {
+            await fs.outputFile(path.join(directory, code, 'assets/shared.png'), 'identical image');
+            await fs.outputJson(path.join(directory, code, 'assets.json'), { 'shared.png': { title: 'Image' } });
+          }
+          await multilingual.shareEnglishAssets(versions, directory);
+          for (var item of versions) {
+            var language = item.json.config._defaultLanguage;
+            assert.strictEqual(item.json.course.image, 'course/en/assets/shared.png');
+            assert.strictEqual(await fs.pathExists(path.join(directory, language, 'assets/shared.png')), language === 'en');
+            var metadata = await fs.readJson(path.join(directory, language, 'assets.json'));
+            assert.strictEqual(Boolean(metadata['shared.png']), language === 'en');
+          }
+        } finally {
+          await fs.remove(directory);
+        }
+      }
+    });
+
     it('does not share assets when English is not selected', async function() {
       var versions = [{ json: { config: { _defaultLanguage: 'fr' } } },
         { json: { config: { _defaultLanguage: 'de' } } }];
@@ -194,7 +221,7 @@ describe('multilingual output preparation', function() {
       var temp = await fs.mkdtemp(path.join(os.tmpdir(), 'adapt-shared-zip-test-'));
       var file = path.join(__dirname, '../plugins/output/adapt/publish.js');
       var nativeRequire = createRequire(file), module = { exports: {} };
-      var versions = [version(FIRST, 'fr'), version(SECOND, 'en')];
+      var versions = [version(FIRST, 'fr'), version(SECOND, 'en'), version(THIRD, 'es')];
       var dependencies = {
         '../../../lib/configuration': { tempDir: temp, getConfig: function() { return 'master'; } },
         '../../../lib/installHelpers': { getInstalledFrameworkVersion: function(callback) { callback(null, '5.0.0'); } },
@@ -220,7 +247,7 @@ describe('multilingual output preparation', function() {
         buildFlagExists: function(file, callback) { callback(null, false); },
         applyMenu: function(tenant, id, json, folder, callback) { callback(null, 'menu'); },
         writeCourseAssets: function(tenant, id, folder, assets, json, callback) {
-          var name = id === FIRST ? 'translated.png' : 'original.png';
+          var name = id === SECOND ? 'original.png' : 'translated.png';
           json.course.body = 'course/' + json.config._defaultLanguage + '/assets/' + name;
           fs.outputFile(path.join(assets, name), 'identical bytes')
             .then(function() { return fs.outputJson(path.join(folder, 'assets.json'), { [name]: { title: name } }); })
@@ -258,8 +285,10 @@ describe('multilingual output preparation', function() {
           });
         });
         assert.strictEqual(JSON.parse(entries['course/fr/course.json']).body, 'course/en/assets/original.png');
+        assert.strictEqual(JSON.parse(entries['course/es/course.json']).body, 'course/en/assets/original.png');
         assert.strictEqual(entries['course/en/assets/original.png'], 'identical bytes');
         assert.strictEqual(entries['course/fr/assets/translated.png'], undefined);
+        assert.strictEqual(entries['course/es/assets/translated.png'], undefined);
       } finally {
         await fs.remove(temp);
       }
