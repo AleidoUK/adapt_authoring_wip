@@ -26,6 +26,7 @@ var contentmanager = require('../../../lib/contentmanager'),
     versionDiff = require('../../../lib/lightcourse/versionDiff'),
     iconClasses = require('../../../lib/lightcourse/iconClasses');
 var componentComments = require('../../../lib/lightcourse/comments');
+var clientLinks = require('../../../lib/lightcourse/clientLinks');
 
 function LightCourseContent () {
 }
@@ -112,7 +113,10 @@ function validatePayload(db, data, tenantId, next) {
   if (pureError) {
     return next(pureError);
   }
-  validateAssetOwnership(db, data, tenantId, next);
+  validateAssetOwnership(db, data, tenantId, function(error) {
+    if (error) return next(error);
+    clientLinks.validate(db, data.clientId, tenantId, next);
+  });
 }
 
 function hasAdminDeletePermission(userId, tenantId, next) {
@@ -221,6 +225,7 @@ LightCourseContent.prototype.create = function (data, next) {
         data = {
           title: data.title,
           body: snapshot.body || '',
+          clientId: snapshot.clientId || '',
           tags: (snapshot.tags || []).map(function(tag) { return String(tag._id || tag); }),
           contentTree: snapshot.contentTree || {},
           pluginSelections: snapshot.pluginSelections || {},
@@ -299,6 +304,7 @@ LightCourseContent.prototype.create = function (data, next) {
       }
       data.contentTree = snapshot.contentTree || {};
       data.pluginSelections = snapshot.pluginSelections || {};
+      data.clientId = snapshot.clientId || '';
       if (snapshot.headerData) {
         data.headerData = snapshot.headerData;
       }

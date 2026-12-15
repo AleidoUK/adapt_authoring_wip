@@ -24,6 +24,14 @@ it('should treat an empty/missing contentTree as valid (a brand new draft)', fun
   should(validation.validate({ contentTree: null })).be.null();
 });
 
+it('validates optional language preferences without rejecting existing courses', function() {
+  should(validation.validate({ headerData: {} })).be.null();
+  should(validation.validate({ headerData: { language: { variant: 'en-US', acronymFirstUseOnly: false } } })).be.null();
+  validation.validate({ headerData: { language: { variant: 'fr' } } }).should.match(/variant/);
+  validation.validate({ headerData: { language: { acronymFirstUseOnly: 'false' } } }).should.match(/boolean/);
+  validation.validate({ headerData: { language: null } }).should.match(/object/);
+});
+
 it('should accept a well-formed multi-page contentTree (root is a { children: [] } container, not a node)', function() {
   var contentTree = { children: [ validPage('page-1'), validPage('page-2') ] };
   should(validation.validate({ contentTree: contentTree })).be.null();

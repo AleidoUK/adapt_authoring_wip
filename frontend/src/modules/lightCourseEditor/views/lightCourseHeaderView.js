@@ -3,6 +3,7 @@ define(function(require) {
   var Origin = require('core/origin');
   var OriginView = require('core/views/originView');
   var LightCourseIconPickerView = require('./lightCourseIconPickerView');
+  var languageSettings = require('../languageSettings');
 
   var TERMINOLOGY_OPTIONS = {
     section: ['Section', 'Topic'],
@@ -53,6 +54,7 @@ define(function(require) {
       headerData.reviewingInstructions = headerData.reviewingInstructions || '';
       headerData.developerInfo = headerData.developerInfo || {};
       headerData.terminology = headerData.terminology || {};
+      headerData.language = languageSettings.withDefaults(headerData.language);
       headerData.iconChoices = headerData.iconChoices || {};
       this.model.set('headerData', headerData, { silent: true });
     },

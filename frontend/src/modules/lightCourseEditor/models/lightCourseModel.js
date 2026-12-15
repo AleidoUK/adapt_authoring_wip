@@ -9,6 +9,7 @@ define(function(require) {
     defaults: {
       title: '',
       body: '',
+      clientId: '',
       tags: [],
       revision: 0,
       contentTree: {},

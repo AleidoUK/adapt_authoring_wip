@@ -26,6 +26,8 @@
     <select id="light-course-template-tags" class="light-course-editor-tags-input" multiple></select>
   </div>
 
+  <div class="light-course-template-client-container"></div>
+
   <section class="light-course-template-editor-section light-course-template-editor-menu-section">
     <h1>{{t 'app.lightcoursemenusection'}}</h1>
     <p>{{t 'app.lightcoursemenusectionhelp'}}</p>
@@ -38,6 +40,8 @@
       <textarea class="light-course-template-editor-menu-body">{{body}}</textarea>
     </div>
   </section>
+
+  {{> part_lightCourseLanguage contentSnapshot.headerData}}
 
   <section class="light-course-template-editor-section light-course-template-editor-plugins">
     <h1>{{t 'app.lightcoursepluginselections'}}</h1>

@@ -7,6 +7,8 @@ define(function(require) {
   var LightCourseItemListView = require('../../lightCourseEditor/views/lightCourseItemListView');
   var LightCourseHelpView = require('../../lightCourseEditor/views/lightCourseHelpView');
   var TagEditor = require('../../lightCourseEditor/tagEditor');
+  var languageSettings = require('../../lightCourseEditor/languageSettings');
+  var LightCourseClientView = require('../../lightCourseEditor/views/lightCourseClientView');
 
   // Same real installed extension identifiers used in lightCourseEditor/views/
   // lightCourseEditorView.js - duplicated rather than shared from there deliberately: this is a
@@ -31,6 +33,7 @@ define(function(require) {
       'click .light-course-template-editor-back-to-list': 'onBackToListClicked',
       'click .light-course-template-editor-save': 'onSaveClicked',
       'click .light-course-item-history': itemHistory('lightcoursetemplate'),
+      'change .light-course-language [data-bind]': 'onLanguageChanged',
       'change .light-course-template-editor-menu-select': 'onPluginSelectionChanged',
       'change .light-course-template-editor-theme-select': 'onPluginSelectionChanged',
       'change .light-course-template-editor-extension-checkbox': 'onPluginSelectionChanged'
@@ -41,11 +44,16 @@ define(function(require) {
       // (push/splice) are reflected back onto the model automatically
       this.model.set('glossaryItems', this.model.get('glossaryItems') || [], { silent: true });
       this.model.set('resourceItems', this.model.get('resourceItems') || [], { silent: true });
+      var headerData = this.model.get('headerData') || {};
+      headerData.language = languageSettings.withDefaults(headerData.language);
+      this.model.set('headerData', headerData, { silent: true });
     },
 
     postRender: function() {
       if (this._removed) return;
       TagEditor.initialize.call(this);
+      this.clientView = new LightCourseClientView({ model: this.model });
+      this.$('.light-course-template-client-container').append(this.clientView.$el);
       this.treeView = new LightCourseTreeView({ model: this.model });
       this.$('.light-course-template-editor-tree-container').append(this.treeView.$el);
 
@@ -59,6 +67,13 @@ define(function(require) {
     isExtensionSelected: function(extensionName) {
       var pluginSelections = this.model.get('pluginSelections') || {};
       return (pluginSelections.extensions || []).indexOf(extensionName) !== -1;
+    },
+
+    onLanguageChanged: function(event) {
+      var $target = $(event.currentTarget);
+      var key = $target.data('bind').split('.')[1];
+      var headerData = this.model.get('headerData');
+      headerData.language[key] = $target.is(':checkbox') ? $target.is(':checked') : $target.val();
     },
 
     renderGlossaryResourcesHelp: function() {
@@ -168,6 +183,7 @@ define(function(require) {
         description: this.$('.light-course-template-editor-description').val(),
         title: this.$('.light-course-template-editor-menu-title').val(),
         body: this.$('.light-course-template-editor-menu-body').val(),
+        clientId: this.model.get('clientId') || '',
         tags: TagEditor.selected.call(this).map(TagEditor.id),
         contentTree: this.treeView.getContentTree(),
         pluginSelections: this.model.get('pluginSelections'),
@@ -204,6 +220,7 @@ define(function(require) {
       this._removed = true;
       (this._tagRequests || []).forEach(function(request) { request.abort(); });
       if (this.tagPicker) this.tagPicker.destroy();
+      if (this.clientView) this.clientView.remove();
       if (this.treeView) {
         this.treeView.remove();
       }

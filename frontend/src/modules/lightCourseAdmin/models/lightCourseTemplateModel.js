@@ -21,6 +21,7 @@ define(function(require) {
       tags: [],
       title: '',
       body: '',
+      clientId: '',
       contentTree: {},
       pluginSelections: {},
       headerData: {},
@@ -44,6 +45,7 @@ define(function(require) {
         tags: response.tags !== undefined ? response.tags : snapshot.tags || [],
         title: snapshot.title || '',
         body: snapshot.body || '',
+        clientId: snapshot.clientId || '',
         contentTree: snapshot.contentTree || {},
         pluginSelections: snapshot.pluginSelections || {},
         headerData: snapshot.headerData || {},
@@ -75,6 +77,7 @@ define(function(require) {
         contentSnapshot: {
           title: attrs.title,
           body: attrs.body,
+          clientId: attrs.clientId,
           contentTree: attrs.contentTree,
           pluginSelections: attrs.pluginSelections,
           headerData: attrs.headerData,

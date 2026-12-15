@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "$schema": "http://json-schema.org/draft-04/schema",
+  "id": "http://jsonschema.net",
+  "$ref": "http://localhost/system/tenantObject.schema",
+  "properties": {
+    "name": { "type": "string", "required": true },
+    "notes": { "type": "string", "default": "" },
+    "documents": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "required": true },
+          "name": { "type": "string", "required": true },
+          "path": { "type": "string", "required": true },
+          "repository": { "type": "string", "required": true },
+          "size": { "type": "number", "required": true },
+          "mimeType": { "type": "string", "required": true }
+        }
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ define(function(require) {
   var LightCourseComponentDefaultEditorView = require('./views/lightCourseComponentDefaultEditorView');
   var LightCourseAssetCollection = require('./collections/lightCourseAssetCollection');
   var LightCourseAssetListView = require('./views/lightCourseAssetListView');
+  var LightCourseClientsView = require('./views/lightCourseClientsView');
   // Same module-load-time side-effect requirement as lightCourseEditor/index.js's own copy of
   // this require (see that file's comment for the full explanation) - both the Template Editor
   // and Component Default Editor in this module also render LightCourseComponentFormView, so
@@ -36,6 +37,7 @@ define(function(require) {
     Origin.permissions.addRoute('lightCourseConversionDefaults', data.featurePermissions);
     Origin.permissions.addRoute('lightCourseComponentDefaults', data.featurePermissions);
     Origin.permissions.addRoute('lightCourseAssets', data.featurePermissions);
+    Origin.permissions.addRoute('lightCourseClients', data.featurePermissions);
 
     if (!Origin.permissions.hasPermissions(data.featurePermissions)) {
       return;
@@ -75,6 +77,14 @@ define(function(require) {
       sortOrder: 5
     });
 
+    Origin.globalMenu.addSubItem({
+      parent: parent,
+      location: 'global',
+      text: Origin.l10n.t('app.lightcourseclients'),
+      icon: 'fa-users',
+      callbackEvent: 'lightCourseClients:open',
+      sortOrder: 5.5
+    });
     Origin.globalMenu.addSubItem({
       parent: parent,
       location: 'global',
@@ -121,6 +131,17 @@ define(function(require) {
 
   Origin.on('globalMenu:lightCourseAssets:open', function() {
     Origin.router.navigateTo('lightCourseAssets');
+  });
+
+  Origin.on('globalMenu:lightCourseClients:open', function() {
+    Origin.router.navigateTo('lightCourseClients');
+  });
+
+  Origin.on('router:lightCourseClients', function() {
+    Origin.trigger('sidebar:views:remove');
+    Origin.trigger('sidebar:sidebarContainer:hide');
+    Origin.trigger('location:title:update', { title: Origin.l10n.t('app.lightcourseclients') });
+    Origin.contentPane.setView(LightCourseClientsView);
   });
 
   Origin.on('router:lightCourseTemplates', function(id) {

@@ -14,7 +14,8 @@ var contentmanager = require('../../../lib/contentmanager'),
     origin = require('../../../'),
     util = require('util'),
     idRegeneration = require('../../../lib/lightcourse/idRegeneration'),
-    lightcourseValidation = require('../../../lib/lightcourse/validation');
+    lightcourseValidation = require('../../../lib/lightcourse/validation'),
+    clientLinks = require('../../../lib/lightcourse/clientLinks');
 
 function LightCourseTemplateContent () {
 }
@@ -98,7 +99,14 @@ LightCourseTemplateContent.prototype.create = function (data, next) {
     if (validationError) {
       return next(new Error(validationError));
     }
-    ContentPlugin.prototype.create.call(self, data, next);
+    var user = usermanager.getCurrentUser();
+    database.getDatabase(function(error, db) {
+      if (error) return next(error);
+      clientLinks.validate(db, data.contentSnapshot && data.contentSnapshot.clientId, user.tenant._id, function(clientError) {
+        if (clientError) return next(clientError);
+        ContentPlugin.prototype.create.call(self, data, next);
+      });
+    });
   }
   // A supplied snapshot (including an intentionally empty one) belongs to a clone/import.
   if (data.contentSnapshot !== undefined) {
@@ -143,8 +151,15 @@ LightCourseTemplateContent.prototype.update = function (search, delta, next) {
     if (validationError) {
       return next(new Error(validationError));
     }
-    delta.contentSnapshot = merged;
-    ContentPlugin.prototype.update.call(self, search, delta, next);
+    var user = usermanager.getCurrentUser();
+    database.getDatabase(function(databaseError, db) {
+      if (databaseError) return next(databaseError);
+      clientLinks.validate(db, merged.clientId, user.tenant._id, function(clientError) {
+        if (clientError) return next(clientError);
+        delta.contentSnapshot = merged;
+        ContentPlugin.prototype.update.call(self, search, delta, next);
+      });
+    });
   });
 };
 

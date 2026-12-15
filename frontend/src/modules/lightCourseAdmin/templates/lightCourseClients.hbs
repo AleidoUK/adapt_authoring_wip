@@ -1,0 +1,28 @@
+<div class="light-course-clients-inner">
+  <div class="light-course-clients-list">
+    <button type="button" class="btn secondary light-course-clients-new">{{t 'app.lightcourseclientnew'}}</button>
+    <div class="light-course-clients-rows"></div>
+  </div>
+  <section class="light-course-template-editor-section light-course-clients-editor">
+    <h1 class="light-course-clients-editor-heading"></h1>
+    <div class="field-row">
+      <label for="light-course-client-name">{{t 'app.lightcourseclientname'}}</label>
+      <input id="light-course-client-name" class="light-course-clients-name" type="text">
+    </div>
+    <div class="light-course-clients-notes"></div>
+    <button type="button" class="btn primary light-course-clients-save">{{t 'app.lightcourseclientsave'}}</button>
+    <button type="button" class="btn secondary-hollow light-course-clients-delete">{{t 'app.lightcourseclientdelete'}}</button>
+    <section class="light-course-clients-documents">
+      <p>&nbsp;</p>
+      <hr>
+      <p>&nbsp;</p>
+      <h1>{{t 'app.lightcourseclientdocuments'}}</h1>
+      <p>{{t 'app.lightcourseclientdocumenthelp'}}</p>
+      <ul class="light-course-clients-document-list"></ul>
+      <label>{{t 'app.lightcourseclientdocumentfile'}}
+        <input type="file" class="light-course-clients-file" accept=".pdf,.doc,.docx">
+      </label>
+      <button type="button" class="btn secondary light-course-clients-upload">{{t 'app.lightcourseclientupload'}}</button>
+    </section>
+  </section>
+</div>

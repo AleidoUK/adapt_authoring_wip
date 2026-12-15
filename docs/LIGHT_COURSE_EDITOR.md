@@ -28,6 +28,53 @@ column. A course started from a template inherits its tags; later changes to
 either remain independent. Template tag changes are saved with **Save template**.
 The course list's existing title, tags and state filters are unchanged.
 
+## Clients
+
+Administrators can create clients under **Light Course Administration > Light Course Clients**,
+add rich-text notes and upload PDF, DOC or DOCX documents. Uploads use the configured document
+size limit. Administrators can remove documents or delete a client after unlinking it from all
+courses and templates. Avoid linking a client while another administrator is deleting it: the
+link and deletion checks are not atomic.
+
+Light Editors can select one optional client under **Tags** in either editor. The client's current
+notes and downloadable documents appear there; use refresh to reload changes made by an
+administrator. A course created from a template, or cloned from another course, initially inherits
+its client and can change it independently. Saved course versions use the current course client
+rather than a separately saved client link.
+
+Existing installations must load the new client content plugin and schema on deployment. Their
+stored Light Editor role also needs the tenant-scoped `read` permission for
+`/api/content/lightcourseclient/*` shown in `lib/role/LightEditor.json`; changing that file does
+not update existing database roles. Apply that statement to the relevant stored roles using the
+installation's approved role-management procedure. `sync-roles.js` updates all default roles, so
+review its effects before using it.
+
+For a targeted update, an administrator can use `mongosh` against the application's **master**
+database after taking a backup. Confirm the selected database with `db.getName()` first. This
+adds only the missing statement to the single role named Light Editor; it stops if that name is
+missing or ambiguous and does not replace other role permissions:
+
+```javascript
+const roles = db.getCollection('roles');
+const matches = roles.find({ name: 'Light Editor' }, { _id: 1 }).limit(2).toArray();
+if (matches.length !== 1) throw new Error('Expected exactly one Light Editor role.');
+const resource = 'urn:x-adapt:{{tenantid}}/api/content/lightcourseclient/*';
+const permission = { resource: resource, effect: 'allow', action: 'read' };
+roles.updateOne(
+  { _id: matches[0]._id, statement: { $not: { $elemMatch: permission } } },
+  { $push: { statement: { condition: {}, resource: resource, action: ['read'], effect: 'allow' } } }
+);
+const role = roles.findOne({ _id: matches[0]._id });
+if (!role || !role.statement.some(s => s.resource === resource && s.effect === 'allow' && s.action.includes('read'))) {
+  throw new Error('Could not confirm the client read permission.');
+}
+print('Client read permission present.');
+```
+
+Explicit deny statements still take precedence. Deploy the plugin, schema and rebuilt frontend,
+restart the application through the normal deployment process, and have affected users sign in
+again to refresh their session permissions.
+
 ## Document headers
 
 At the top of every light course sits a set of header sections aimed at reviewers and whoever later builds the full course. Other than the button icon choices, none of this information is carried into the full course on conversion - it exists to support drafting, review and handover.
@@ -39,6 +86,8 @@ At the top of every light course sits a set of header sections aimed at reviewer
 **Important information for developers** captures the decisions a developer needs before building the full course: whether navigation is linear or non-linear, whether the layout is full or standard, whether tracking is by completion, assessment, or both, and whether a reflection tool is needed. The course's selected Extensions (see Images and plugin choices below) are also shown here.
 
 **Terminology** lets the editor choose the words the course should use: Section or Topic, Course or Module, and Assessment or Quiz.
+
+**Language** records UK or US English and whether an acronym's full title should be used only on first use. These settings are guidance only; they do not check or change course content. UK English and the acronym option are selected by default. Templates can also set them for new courses, and light-course Word exports include them.
 
 **Buttons** is where the editor picks an icon for Next, Back, Menu, Help, Side Drawer and Reflection from the Vanilla font icons supported by each control; the first option listed is always the default. A linked choice records which style of help screen is needed - a pop-up with icons and explanations, or a graphic walkthrough of the course with pop-up labels. Unlike the rest of this header, the chosen button icons do carry through to the full course's navigation when it is converted, wherever the resulting theme and menu support them.
 

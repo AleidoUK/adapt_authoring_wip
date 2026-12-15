@@ -26,15 +26,15 @@ function loadCommonJS(relativePath, mocks, globals) {
   return module.exports;
 }
 
-function loadAMD(relativePath, dependencies) {
+function loadAMD(relativePath, dependencies, globals) {
   var exported;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, relativePath), 'utf8'), {
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, relativePath), 'utf8'), Object.assign({
     define: function(factory) {
       exported = factory(function(name) { return dependencies[name]; });
     },
     _: _,
     Backbone: dependencies.backbone
-  }, { filename: relativePath });
+  }, globals), { filename: relativePath });
   return exported;
 }
 
@@ -145,6 +145,9 @@ function createHarness() {
       }
     }
   };
+  mocks['../../../lib/lightcourse/clientLinks'] = loadCommonJS('lib/lightcourse/clientLinks.js', {
+    '../permissions': permissions, '../usermanager': usermanager
+  });
   ['auditlog', 'lightcomponentdefault', 'lightcoursetemplate', 'lightcourseconfig', 'lightcourseasset', 'lightcourse'].forEach(function(type) {
     var Plugin = loadCommonJS('plugins/content/' + type + '/index.js', mocks);
     app.contentmanager._contentTypes[type] = new Plugin();
@@ -565,11 +568,45 @@ describe('new template starting settings (isolated)', function() {
     assert.deepStrictEqual(course.headerData.iconChoices, icons);
   });
 
+  it('preserves language preferences when a template is saved, cloned and used for a course', async function() {
+    var template = await harness.create('lightcoursetemplate', { name: 'Language template' });
+    var model = new Model(template, { parse: true });
+    model.get('headerData').language = { variant: 'en-US', acronymFirstUseOnly: false };
+    model.set('contentTree', { children: [] });
+    await harness.update('lightcoursetemplate', { _id: template._id }, copy(model.toJSON()));
+    model = new Model(copy(harness.records.lightcoursetemplate[0]), { parse: true });
+    var clone = await harness.create('lightcoursetemplate', Object.assign(
+      {}, copy(_.omit(model.toJSON(), '_id', 'createdAt', 'updatedAt')), { name: 'Language clone' }
+    ));
+    var course = await harness.create('lightcourse', { title: 'From template', _templateId: clone._id });
+    assert.deepStrictEqual(course.headerData.language, { variant: 'en-US', acronymFirstUseOnly: false });
+    course.headerData.language.variant = 'en-GB';
+    assert.strictEqual(clone.contentSnapshot.headerData.language.variant, 'en-US');
+  });
+
   it('uses the copied settings when creating a course directly from a new blank template', async function() {
     var template = await harness.create('lightcoursetemplate', { name: 'Blank template' });
     var course = await harness.create('lightcourse', { title: 'New course', _templateId: template._id });
     assert.deepStrictEqual(course.pluginSelections, selections);
     assert.deepStrictEqual(course.headerData.iconChoices, icons);
+  });
+
+  it('inherits a template client and keeps the course link independent', async function() {
+    var clientId = 'a'.repeat(24);
+    harness.records.lightcourseclient = [{ _id: clientId, _tenantId: 'tenant', name: 'Client' }];
+    var template = await harness.create('lightcoursetemplate', {
+      name: 'Client template', contentSnapshot: { clientId: clientId, contentTree: { children: [] } }
+    });
+    var course = await harness.create('lightcourse', { title: 'From template', _templateId: template._id });
+    assert.strictEqual(course.clientId, clientId);
+    var clone = await harness.create('lightcourse', { title: 'Clone', _cloneCourseId: course._id });
+    assert.strictEqual(clone.clientId, clientId);
+    clone.clientId = '';
+    assert.strictEqual(template.contentSnapshot.clientId, clientId);
+    assert.strictEqual(course.clientId, clientId);
+    await assert.rejects(harness.create('lightcoursetemplate', {
+      name: 'Invalid', contentSnapshot: { clientId: 'b'.repeat(24) }
+    }), /unavailable/);
   });
 
   it('does not seed templates promoted from a version with current settings', async function() {
@@ -730,6 +767,76 @@ describe('saving templates without leaving the editor (isolated)', function() {
     assert.strictEqual(h.alerts[1].type, 'error');
     assert.strictEqual(h.alerts[1].text, 'Save failed');
     assert.strictEqual(h.navigations.length, 0);
+  });
+});
+
+describe('light course language controls', function() {
+  var Backbone = loadCommonJS('frontend/src/libraries/backbone.js', { underscore: _ });
+  var settings = require('../frontend/src/modules/lightCourseEditor/languageSettings');
+  var handlebars = require('handlebars').create();
+  var translations = require('../frontend/src/modules/lightCourseEditor/lang/en.json').app;
+  var partial = fs.readFileSync(path.join(ROOT, 'frontend/src/modules/lightCourseEditor/templates/partials/part_lightCourseLanguage.hbs'), 'utf8');
+  var origin = { trigger: function(event) { origin.lastEvent = event; } };
+  var dependencies = {
+    'core/origin': origin,
+    'core/views/originView': { extend: function(proto) { return proto; } },
+    '../itemHistory': function() { return function() {}; },
+    '../languageSettings': settings,
+    '../../lightCourseEditor/languageSettings': settings
+  };
+  var globals = { $: function(element) { return element; } };
+  var header = loadAMD('frontend/src/modules/lightCourseEditor/views/lightCourseHeaderView.js', dependencies, globals);
+  var template = loadAMD('frontend/src/modules/lightCourseAdmin/views/lightCourseTemplateEditorView.js', dependencies, globals);
+
+  before(function() {
+    handlebars.registerHelper('t', function(key) { return translations[key.slice(4)] || key; });
+    handlebars.registerHelper('selected', function(option, value) { return option === value ? ' selected' : ''; });
+    handlebars.registerPartial('part_lightCourseLanguage', handlebars.compile(partial));
+  });
+
+  it('renders default and saved choices in both editors', function() {
+    var defaultHeader = new Backbone.Model({ headerData: {} });
+    header.preRender.call({ model: defaultHeader });
+    var defaultTemplate = new Backbone.Model({ headerData: {} });
+    template.preRender.call({ model: defaultTemplate });
+    var cases = [
+      ['frontend/src/modules/lightCourseEditor/templates/lightCourseHeader.hbs', { headerData: defaultHeader.get('headerData') }],
+      ['frontend/src/modules/lightCourseAdmin/templates/lightCourseTemplateEditor.hbs',
+        { contentSnapshot: { headerData: defaultTemplate.get('headerData') } }]
+    ];
+    cases.forEach(function(testCase) {
+      var render = handlebars.compile(fs.readFileSync(path.join(ROOT, testCase[0]), 'utf8'));
+      var html = render(testCase[1]);
+      assert(html.includes('value="en-GB" selected'));
+      assert(html.includes('data-bind="language.acronymFirstUseOnly" checked'));
+      var data = testCase[1].headerData || testCase[1].contentSnapshot.headerData;
+      data.language = { variant: 'en-US', acronymFirstUseOnly: false };
+      html = render(testCase[1]);
+      assert(html.includes('value="en-US" selected'));
+      assert(!html.includes('data-bind="language.acronymFirstUseOnly" checked'));
+    });
+  });
+
+  it('autosaves course changes and keeps template changes for manual save', function() {
+    function target(bind, value, checkbox) {
+      return {
+        data: function() { return bind; },
+        is: function(query) { return query === ':checkbox' ? checkbox : value; },
+        val: function() { return value; }
+      };
+    }
+    var courseModel = new Backbone.Model({ headerData: {} });
+    header.preRender.call({ model: courseModel });
+    header.onFieldChanged.call({ model: courseModel }, { currentTarget: target('language.variant', 'en-US', false) });
+    assert.strictEqual(origin.lastEvent, 'lightCourseEditor:autosave');
+    header.onFieldChanged.call({ model: courseModel }, { currentTarget: target('language.acronymFirstUseOnly', false, true) });
+    assert.deepStrictEqual(copy(courseModel.get('headerData').language), { variant: 'en-US', acronymFirstUseOnly: false });
+
+    var templateModel = new Backbone.Model({ headerData: {} });
+    template.preRender.call({ model: templateModel });
+    template.onLanguageChanged.call({ model: templateModel }, { currentTarget: target('language.variant', 'en-US', false) });
+    template.onLanguageChanged.call({ model: templateModel }, { currentTarget: target('language.acronymFirstUseOnly', false, true) });
+    assert.deepStrictEqual(copy(templateModel.get('headerData').language), { variant: 'en-US', acronymFirstUseOnly: false });
   });
 });
 

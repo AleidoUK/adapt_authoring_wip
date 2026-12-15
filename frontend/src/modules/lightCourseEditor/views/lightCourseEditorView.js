@@ -11,6 +11,7 @@ define(function(require) {
   var LightCourseReadView = require('./lightCourseReadView');
   var LightCourseConversionView = require('./lightCourseConversionView');
   var TagEditor = require('../tagEditor');
+  var LightCourseClientView = require('./lightCourseClientView');
 
   // Real installed extension identifiers (extensiontype.extension field), confirmed against the
   // live installed instance - NOT the Phase 1 schema-spike's assumed `adapt-aleido-*`/
@@ -186,6 +187,9 @@ define(function(require) {
       this.listenTo(Origin, 'lightCourseEditor:showVersions', this.onVersionsClicked);
       this.listenTo(this.model, 'change:currentVersionNumber change:conversionStatus change:_convertedCourseId', this.updateVersionButtonLabels);
       this.initializeTags();
+      var self = this;
+      this.clientView = new LightCourseClientView({ model: this.model, onChange: function() { self.autosave(); } });
+      this.$('.light-course-editor-client-container').append(this.clientView.$el);
 
       this.fetchComponentTypes();
       this.fetchPluginTypes();
@@ -378,6 +382,7 @@ define(function(require) {
       return {
         title: this.model.get('title'),
         body: this.model.get('body'),
+        clientId: this.model.get('clientId') || '',
         tags: this.getSelectedTags().map(function(tag) { return typeof tag === 'string' ? tag : tag._id; }),
         revision: this.model.get('revision'),
         contentTree: this.treeView.getContentTree(),
@@ -616,6 +621,7 @@ define(function(require) {
       this._removed = true;
       (this._tagRequests || []).forEach(function(request) { request.abort(); });
       if (this.tagPicker) this.tagPicker.destroy();
+      if (this.clientView) this.clientView.remove();
       this.finishSaveCallbacks({ responseJSON: { message: Origin.l10n.t('app.errorgeneric') } });
       if (this.headerView) {
         this.headerView.remove();

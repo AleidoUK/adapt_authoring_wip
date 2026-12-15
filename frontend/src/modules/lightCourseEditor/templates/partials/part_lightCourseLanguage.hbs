@@ -1,0 +1,19 @@
+<section class="light-course-template-editor-section light-course-language">
+  <h1>{{t 'app.lightcourselanguage'}}</h1>
+  <p>&nbsp;</p>
+  <div class="field-row column">
+    <label>
+      {{t 'app.lightcourselanguagevariant'}}
+      <select data-bind="language.variant">
+        <option value="en-GB"{{selected language.variant "en-GB"}}>{{t 'app.lightcourseukenglish'}}</option>
+        <option value="en-US"{{selected language.variant "en-US"}}>{{t 'app.lightcourseusenglish'}}</option>
+      </select>
+    </label>
+  </div>
+  <div class="field-row column">
+    <label>
+      <input type="checkbox" data-bind="language.acronymFirstUseOnly"{{#if language.acronymFirstUseOnly}} checked{{/if}}>
+      {{t 'app.lightcourseacronymfirstuseonly'}}
+    </label>
+  </div>
+</section>

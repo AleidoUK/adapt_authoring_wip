@@ -426,6 +426,72 @@ describe('light course editor collapsible settings (isolated)', function() {
   });
 });
 
+describe('light course template client (isolated)', function() {
+  it('provides a client section directly beneath template tags', function() {
+    var hb = Handlebars.create();
+    hb.registerHelper('t', function(key) { return key; });
+    hb.registerPartial('part_lightCourseLanguage', '');
+    var html = hb.compile(fs.readFileSync(path.join(ROOT,
+      'frontend/src/modules/lightCourseAdmin/templates/lightCourseTemplateEditor.hbs'), 'utf8'))({});
+    var tags = html.indexOf('light-course-editor-tags');
+    var client = html.indexOf('<div class="light-course-template-client-container"></div>');
+    var menu = html.indexOf('light-course-template-editor-menu-section');
+    assert(tags !== -1 && client > tags && menu > client);
+  });
+
+  it('retains the selected client when a template is saved and reopened', function() {
+    var Model = load('frontend/src/modules/lightCourseAdmin/models/lightCourseTemplateModel.js', { backbone: Backbone });
+    var template = new Model({ clientId: 'client-id' });
+    var saved = template.toJSON();
+    assert.strictEqual(saved.contentSnapshot.clientId, 'client-id');
+    assert.strictEqual(new Model(saved, { parse: true }).get('clientId'), 'client-id');
+  });
+
+  it('disables the client selector when a course becomes locked', function() {
+    var View = load('frontend/src/modules/lightCourseEditor/views/lightCourseClientView.js', {
+      'core/origin': origin,
+      'core/views/originView': { extend: function(properties) { return properties; } }
+    });
+    var disabled = false, locked = true;
+    var view = {
+      clients: [],
+      model: { isLocked: function() { return locked; } },
+      $: function() { return { prop: function(name, value) { disabled = value; } }; }
+    };
+    View.updateLock.call(view);
+    assert.strictEqual(disabled, true);
+    locked = false;
+    View.updateLock.call(view);
+    assert.strictEqual(disabled, false);
+  });
+});
+
+describe('light course client administration (isolated)', function() {
+  it('protects unsaved rich-text notes when switching clients', function() {
+    var confirmation, opened;
+    var View = load('frontend/src/modules/lightCourseAdmin/views/lightCourseClientsView.js', {
+      'core/origin': {
+        l10n: { t: function(key) { return key; } },
+        Notify: { confirm: function(options) { confirmation = options; } }
+      },
+      'core/views/originView': { extend: function(properties) { return properties; } }
+    });
+    var view = Object.assign({}, View, {
+      initial: { name: 'Client', notes: '<p>Saved</p>' },
+      notesForm: { getValue: function() { return { notes: '<p>Edited</p>' }; } },
+      $: function() { return { val: function() { return 'Client'; } }; },
+      showEditor: function(client) { opened = client; }
+    });
+    var other = { _id: 'other' };
+    view.openEditor(other);
+    assert(confirmation);
+    confirmation.callback(false);
+    assert.strictEqual(opened, undefined);
+    confirmation.callback(true);
+    assert.strictEqual(opened, other);
+  });
+});
+
 describe('light course administration submenu (isolated)', function() {
   function menuHarness(allowed) {
     var store;
@@ -447,14 +513,15 @@ describe('light course administration submenu (isolated)', function() {
     return { Origin: Origin, store: store, registrations: registrations };
   }
 
-  it('groups the four admin links in order under one parent', function() {
+  it('groups the admin links in order under one parent', function() {
     var h = menuHarness(true);
-    assert.strictEqual(h.store.length, 5);
+    assert.strictEqual(h.store.length, 7);
     var parent = h.store.findWhere({ _isSubMenuItem: false });
     assert.strictEqual(parent.get('text'), 'app.lightcourseadministration');
     var children = h.store.where({ parent: parent.get('text') });
     assert.deepStrictEqual(children.map(function(item) { return item.get('callbackEvent'); }), [
-      'lightCourseConfig:open', 'lightCourseAssets:open', 'lightCourseTemplates:open', 'lightCourseComponentDefaults:open'
+      'lightCourseConfig:open', 'lightCourseAssets:open', 'lightCourseClients:open',
+      'lightCourseTemplates:open', 'lightCourseComponentDefaults:open', 'lightCourseConversionDefaults:open'
     ]);
     assert(children.every(function(item) { return item.get('_isSubMenuItem'); }));
   });
@@ -463,14 +530,15 @@ describe('light course administration submenu (isolated)', function() {
     var h = menuHarness(true);
     h.Origin.trigger('origin:dataReady');
     h.Origin.trigger('login:changed');
-    assert.strictEqual(h.store.length, 5);
+    assert.strictEqual(h.store.length, 7);
   });
 
   it('retains the existing admin permissions and does not expose admin items to light editors', function() {
     var h = menuHarness(false);
     assert.strictEqual(h.store.length, 0);
     assert.deepStrictEqual(h.registrations, [
-      'lightCourseTemplates', 'lightCourseConfig', 'lightCourseComponentDefaults', 'lightCourseAssets'
+      'lightCourseTemplates', 'lightCourseConfig', 'lightCourseConversionDefaults',
+      'lightCourseComponentDefaults', 'lightCourseAssets', 'lightCourseClients'
     ]);
   });
 

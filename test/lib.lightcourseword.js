@@ -521,7 +521,7 @@ describe('mapped Word text round-trip', function() {
     });
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString('utf8');
     var paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
-    ['Version history', 'Instructions for reviewing this document', 'Developer information', 'Terminology', 'Tags']
+    ['Version history', 'Instructions for reviewing this document', 'Developer information', 'Terminology', 'Language', 'Tags']
       .forEach(function(title) {
         var paragraph = paragraphs.find(function(paragraph) { return paragraph.includes('>' + title + '</w:t>'); });
         assert(paragraph && paragraph.includes('w:color w:val="' + colour + '"'), title);
@@ -563,6 +563,7 @@ describe('mapped Word text round-trip', function() {
       reviewingInstructions: '<p>Review this course</p>',
       developerInfo: { navigationLinearity: 'nonlinear', layout: 'standard', tracking: 'both', reflectionNeeded: false },
       terminology: { section: 'Topic', course: 'Module', assessment: 'Quiz' },
+      language: { variant: 'en-US', acronymFirstUseOnly: false },
       iconChoices: { menuButton: 'fa-bars', reflection: 'fa-pencil', help: 'fa-question', drawer: 'fa-info' }
     };
     snapshot.tags = [{ _id: 'shared-tag', title: 'Shared course tag' }];
@@ -572,13 +573,14 @@ describe('mapped Word text round-trip', function() {
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString('utf8');
     var contentStart = xml.indexOf('<w:bookmarkStart');
     var openingParagraphs = xml.slice(0, contentStart).match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
-    ['Version history', 'Instructions for reviewing this document', 'Developer information', 'Terminology', 'Tags']
+    ['Version history', 'Instructions for reviewing this document', 'Developer information', 'Terminology', 'Language', 'Tags']
       .forEach(function(title) {
         var paragraph = openingParagraphs.find(function(paragraph) { return paragraph.includes('>' + title + '</w:t>'); });
         assert(paragraph && paragraph.includes('w:before="240"'), title);
       });
     ['Version history', 'Version notes', 'Second line', '10 minutes',
-      'Review this course', 'nonlinear', 'standard', 'both', 'No', 'Topic', 'Module', 'Quiz', 'Shared course tag'].forEach(function(text) {
+      'Review this course', 'nonlinear', 'standard', 'both', 'No', 'Topic', 'Module', 'Quiz', 'US English',
+      'Acronym full title should be used the first time only', 'Shared course tag'].forEach(function(text) {
       assert(xml.indexOf(text) !== -1 && xml.indexOf(text) < contentStart, text);
     });
     ['Course details and settings (read-only)', 'The information in this section is for reference only',
@@ -587,14 +589,15 @@ describe('mapped Word text round-trip', function() {
         assert(!xml.includes(text), text);
       });
     var tables = new XMLParser({ ignoreAttributes: false }).parse(xml)['w:document']['w:body']['w:tbl'];
-    assert.strictEqual(tables.length, 4);
+    assert.strictEqual(tables.length, 5);
     var table = tables[0];
     assert.strictEqual(table['w:tr'].length, 2);
     table['w:tr'].forEach(function(row) { assert.strictEqual(row['w:tc'].length, 7); });
     assert(table['w:tr'][0]['w:trPr']['w:tblHeader'] !== undefined);
     assert.strictEqual(tables[1]['w:tr'].length, 5);
     assert.strictEqual(tables[2]['w:tr'].length, 4);
-    tables.slice(1, 3).forEach(function(settings) {
+    assert.strictEqual(tables[3]['w:tr'].length, 3);
+    tables.slice(1, 4).forEach(function(settings) {
       settings['w:tr'].forEach(function(row) { assert.strictEqual(row['w:tc'].length, 2); });
     });
     assert(!xml.slice(0, contentStart).includes('<w:bookmarkStart'));
@@ -614,7 +617,8 @@ describe('mapped Word text round-trip', function() {
     var xml = (await zip.files.find(function(file) { return file.path === 'word/document.xml'; }).buffer()).toString('utf8');
     var developer = xml.slice(xml.indexOf('Developer information'), xml.indexOf('>Tags</w:t>'));
     ['Navigation Linearity', 'linear', 'Layout', 'full', 'Tracking', 'assessment',
-      'Reflection Needed', 'No', 'Terminology', 'Section', 'Course', 'Assessment'].forEach(function(text) {
+      'Reflection Needed', 'No', 'Terminology', 'Section', 'Course', 'Assessment', 'Language', 'UK English',
+      'Acronym full title should be used the first time only', 'Yes'].forEach(function(text) {
         assert(developer.includes(text), text);
       });
     assert(!developer.includes('(not set)'));
@@ -858,14 +862,16 @@ describe('mapped Word text round-trip', function() {
     assert.strictEqual(JSON.stringify(snapshot), original);
   });
 
-  it('ignores reviewer edits to developer and terminology table values', async function() {
+  it('ignores reviewer edits to developer, terminology and language table values', async function() {
     var snapshot = fixture();
     snapshot.headerData = { developerInfo: { navigationLinearity: 'nonlinear', reflectionNeeded: true },
-      terminology: { section: 'Topic', course: 'Module' } };
+      terminology: { section: 'Topic', course: 'Module' },
+      language: { variant: 'en-US', acronymFirstUseOnly: false } };
     var original = JSON.stringify(snapshot);
     var parsed = await edited(snapshot, function(xml) {
       return xml.replace('>nonlinear</w:t>', '>linear</w:t>').replace('>Topic</w:t>', '>Section</w:t>')
-        .replace('>Module</w:t>', '>Course</w:t>').replace('>Yes</w:t>', '>No</w:t>');
+        .replace('>Module</w:t>', '>Course</w:t>').replace('>Yes</w:t>', '>No</w:t>')
+        .replace('>US English</w:t>', '>UK English</w:t>');
     });
     assert.deepStrictEqual(parsed.errors, []);
     assert.strictEqual((await apply(parsed, snapshot)).success, true);
