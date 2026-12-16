@@ -139,4 +139,49 @@ describe('Azure course translation preparation', function() {
     } });
     assert.strictEqual(result.fields[0].target, '<p title="pomme MonLogo">Pomme pomme MonLogo MonLogo</p>');
   });
+
+  it('translates standalone plain text and formatted HTML through the protected markup pipeline', async function() {
+    var plain = await translation.translateText('Hello <tag> &amp; {{name}}', {
+      credentials: {}, sourceLanguage: 'en', targetLanguage: 'fr', format: 'plain'
+    });
+    assert.strictEqual(plain, 'Bonjour <tag> &amp; {{name}}');
+    assert.strictEqual(requests[0].textType, 'html');
+    assert(!requests[0].texts[0].includes('{{name}}'));
+
+    requests = [];
+    var html = await translation.translateText('<p title="Read more">Hello <strong>world</strong></p>', {
+      credentials: {}, sourceLanguage: 'en', targetLanguage: 'fr', format: 'html'
+    });
+    assert.strictEqual(html, '<p title="Lire plus">Bonjour <strong>world</strong></p>');
+    assert.strictEqual(requests.length, 1);
+    assert(!requests[0].texts[0].includes('Read more'));
+  });
+
+  it('uses a saved glossary including its name and revision for standalone and course translation', async function() {
+    var saved = {
+      name: 'french',
+      revision: 'a'.repeat(32),
+      sourceLanguage: 'en',
+      targetLanguage: 'fr',
+      terms: glossary.parse('source,target\nHello,Salut')
+    };
+    var text = await translation.translateText('Hello', {
+      credentials: {}, sourceLanguage: 'en', targetLanguage: 'fr', format: 'plain', glossary: saved
+    });
+    assert.strictEqual(text, 'Salut');
+    var data = inventory();
+    var result = await translation.translate(data, { credentials: {}, targetLanguage: 'fr', glossary: saved });
+    assert(result.fields[0].target.includes('Salut'));
+  });
+
+  it('rejects invalid standalone text inputs and mismatched glossary selections', async function() {
+    await assert.rejects(translation.translateText(' ', {
+      credentials: {}, sourceLanguage: 'en', targetLanguage: 'fr', format: 'plain'
+    }), /non-blank/);
+    await assert.rejects(translation.translateText('hello', {
+      credentials: {}, sourceLanguage: 'en', targetLanguage: 'fr', format: 'plain',
+      glossary: { sourceLanguage: 'en', targetLanguage: 'es', terms: glossary.parse('source,target\nhello,hola') }
+    }), /does not match/);
+    assert.strictEqual(requests.length, 0);
+  });
 });

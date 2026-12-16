@@ -11,7 +11,7 @@ var glossary = require('../lib/translationGlossary');
 function harness() {
   var h = { user: { _id: 'user', tenant: { _id: 'tenant' } }, enabled: true, allowed: true,
     readAllowed: true, courseAllowed: true, admin: true, clients: [], saves: [], translations: [],
-    glossaries: [], glossarySaves: [] };
+    glossaries: [], glossarySaves: [], utilityTranslations: [], documentTranslations: [], documentConfigured: false };
   h.jobs = {
     start: async function(course, owner, language) {
       if (h.job && h.job.status === 'running') throw Object.assign(new Error('Already running'), { statusCode: 409 });
@@ -74,6 +74,7 @@ function harness() {
     '../../lib/translationJobs': { createStore: function() { return h.jobs; } },
     '../../lib/translationGlossary': {
       parseUpload: glossary.parseUpload,
+      validateConfig: glossary.validateConfig,
       createStore: function() { return {
         list: async function() { return h.glossaries; },
         load: async function(client, name) {
@@ -96,19 +97,53 @@ function harness() {
     '../../': function() { return { contentmanager: { getContentPlugin: function(type, callback) { callback(null, plugin); } } }; },
     '../../lib/translationCredentialStore': {
       validate: realStore.validate,
+      hasUsableDocumentStorage: realStore.hasUsableDocumentStorage,
       createStore: function() {
         if (h.storeUnavailable) throw new Error('Encryption key unavailable');
         return {
         list: async function(tenant) { assert.strictEqual(tenant, 'tenant'); return h.clients; },
         load: async function(tenant, client) {
           if (h.missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-          return { key: 'synthetic-key', endpoint: 'https://test.cognitiveservices.azure.com', region: 'westus' };
+          var config = { key: 'synthetic-key', endpoint: 'https://test.cognitiveservices.azure.com', region: 'westus' };
+          if (h.documentConfigured) {
+            var expiry = encodeURIComponent(new Date(Date.now() + 60 * 60 * 1000).toISOString());
+            config.documentStorage = {
+              sourceContainerSas: 'https://storage.blob.core.windows.net/input?sv=2024-01-01&se=' + expiry + '&sp=rcwdl&sig=source',
+              targetContainerSas: 'https://storage.blob.core.windows.net/output?sv=2024-01-01&se=' + expiry + '&sp=rcwdl&sig=target'
+            };
+          }
+          return config;
         },
         save: async function(tenant, client, config, options) {
           h.saves.push({ tenant: tenant, client: client, config: config, options: options });
           if (h.exists && options.createOnly) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+        },
+        updateDocumentStorage: async function(tenant, client, storage) {
+          if (h.missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+          try {
+            realStore.validate({
+              key: 'synthetic-key', endpoint: 'https://test.cognitiveservices.azure.com', region: 'westus',
+              documentStorage: storage
+            });
+          } catch (error) {
+            error.statusCode = 422;
+            throw error;
+          }
+          h.storageUpdate = { tenant: tenant, client: client, storage: storage };
         }
       }; }
+    },
+    '../../lib/azureCourseTranslation': {
+      translateText: async function(text, options) {
+        h.utilityTranslations.push({ text: text, options: options });
+        return 'translated: ' + text;
+      }
+    },
+    '../../lib/azureDocumentTranslation': {
+      translate: async function(options) {
+        h.documentTranslations.push(options);
+        return { file: Buffer.from('translated document'), contentType: 'text/plain' };
+      }
     }
   };
   var module = { exports: {} };
@@ -128,6 +163,7 @@ function harness() {
   h.availability = function() { return request(app).get('/ai-translation/tenant/availability'); };
   h.get = function() { return request(app).get('/ai-translation/tenant/clients'); };
   h.save = function(body) { return request(app).post('/ai-translation/tenant/clients/client').send(body); };
+  h.saveStorage = function(body) { return request(app).post('/ai-translation/tenant/clients/client/document-storage').send(body); };
   h.run = function(body) { return request(app).post('/ai-translation/tenant/course/course').send(body); };
   h.jobStatus = function() { return request(app).get('/ai-translation/tenant/course/course/job'); };
   h.recover = function(body) { return request(app).post('/ai-translation/tenant/course/course/job/recover').send(body); };
@@ -138,6 +174,17 @@ function harness() {
   h.parseGlossary = function(body) { return request(app).post('/ai-translation/tenant/clients/client/glossary-import').send(body); };
   h.deleteGlossary = function(body) { return request(app).delete('/ai-translation/tenant/clients/client/glossaries/french').send(body); };
   h.getGlossary = function() { return request(app).get('/ai-translation/tenant/clients/client/glossaries/french'); };
+  h.utilityClients = function() { return request(app).get('/ai-translation/tenant/utility/course/clients'); };
+  h.utilityGlossaries = function(source, target) {
+    return request(app).get('/ai-translation/tenant/utility/course/clients/client/glossaries')
+      .query({ sourceLanguage: source, targetLanguage: target });
+  };
+  h.utilityText = function(body) { return request(app).post('/ai-translation/tenant/utility/course/text').send(body); };
+  h.utilityDocument = function(fields, fileName) {
+    var upload = request(app).post('/ai-translation/tenant/utility/course/document');
+    Object.keys(fields).forEach(function(key) { upload.field(key, fields[key]); });
+    return upload.attach('file', Buffer.from('source document'), fileName || 'source.txt');
+  };
   return h;
 }
 
@@ -201,6 +248,32 @@ describe('AI translation client configuration route', function() {
     assert(!JSON.stringify(result.body).includes(credentials.key));
   });
 
+  it('only allows Super Admins to replace storage for an existing client without returning secrets', async function() {
+    var h = harness();
+    var body = {
+      sourceContainerSas: 'https://storage.blob.core.windows.net/input?sv=2024-01-01&se=2035-01-01T00%3A00%3A00Z&sp=rcwdl&sig=source',
+      targetContainerSas: 'https://storage.blob.core.windows.net/output?sv=2024-01-01&se=2035-01-01T00%3A00%3A00Z&sp=rcwdl&sig=target'
+    };
+    h.admin = false;
+    assert.strictEqual((await h.saveStorage(body)).status, 403);
+    assert.strictEqual(h.storageUpdate, undefined);
+    h.admin = true;
+    h.user.tenant._id = 'other';
+    assert.strictEqual((await h.saveStorage(body)).status, 401);
+    h.user.tenant._id = 'tenant';
+    h.missing = true;
+    assert.strictEqual((await h.saveStorage(body)).status, 404);
+    h.missing = false;
+    assert.strictEqual((await h.saveStorage({ sourceContainerSas: body.sourceContainerSas })).status, 400);
+    assert.strictEqual((await h.saveStorage(Object.assign({}, body, { key: 'extra' }))).status, 400);
+    assert.strictEqual((await h.saveStorage(Object.assign({}, body, { targetContainerSas: 'https://evil.example' }))).status, 422);
+    var response = await h.saveStorage(body);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers['cache-control'], 'no-store');
+    assert.deepStrictEqual(h.storageUpdate, { tenant: 'tenant', client: 'client', storage: body });
+    assert(!JSON.stringify(response.body).includes('sig='));
+  });
+
   it('requires course access and consent before using stored credentials to translate', async function() {
     var h = harness(), body = { client: 'client', targetLanguage: 'fr', direction: 'ltr', consent: true };
     var response = await h.run(Object.assign({}, body, { consent: false }));
@@ -220,6 +293,60 @@ describe('AI translation client configuration route', function() {
     assert.strictEqual(response.status, 202);
     assert.strictEqual((await h.jobStatus()).body.job.copyId, 'copy');
     assert.strictEqual((await h.jobStatus()).body.job.status, 'failed');
+  });
+
+  it('offers the standalone client and matching glossary selectors to course readers', async function() {
+    var h = harness();
+    h.admin = false;
+    h.clients = ['client'];
+    h.glossaries = [
+      { name: 'french', sourceLanguage: 'en', targetLanguage: 'fr' },
+      { name: 'spanish', sourceLanguage: 'en', targetLanguage: 'es' }
+    ];
+    var clients = await h.utilityClients();
+    assert.strictEqual(clients.status, 200);
+    assert.deepStrictEqual(clients.body.clients, [{ name: 'client', documentsEnabled: false }]);
+    var glossaries = await h.utilityGlossaries('en', 'fr');
+    assert.strictEqual(glossaries.status, 200);
+    assert.deepStrictEqual(glossaries.body.glossaries, [h.glossaries[0]]);
+    h.documentConfigured = true;
+    clients = await h.utilityClients();
+    assert.deepStrictEqual(clients.body.clients, [{ name: 'client', documentsEnabled: true }]);
+    h.readAllowed = false;
+    assert.strictEqual((await h.utilityClients()).status, 403);
+  });
+
+  it('translates standalone text only after course access and consent checks', async function() {
+    var h = harness();
+    h.admin = false;
+    var body = { client: 'client', sourceLanguage: 'en', targetLanguage: 'fr',
+      text: '<p>Hello</p>', format: 'html', consent: true, glossary: 'french' };
+    h.glossaries = [{ name: 'french', sourceLanguage: 'en', targetLanguage: 'fr' }];
+    assert.strictEqual((await h.utilityText(Object.assign({}, body, { consent: false }))).status, 400);
+    h.readAllowed = false;
+    assert.strictEqual((await h.utilityText(body)).status, 403);
+    h.readAllowed = true;
+    var response = await h.utilityText(body);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.body.text, 'translated: <p>Hello</p>');
+    assert.strictEqual(h.utilityTranslations.length, 1);
+    assert.strictEqual(h.utilityTranslations[0].options.glossary.name, 'french');
+    assert.strictEqual(response.headers['cache-control'], 'no-store');
+    assert(!JSON.stringify(response.body).includes('synthetic-key'));
+  });
+
+  it('requires optional Azure document storage before accepting a document upload', async function() {
+    var h = harness();
+    var fields = { client: 'client', sourceLanguage: 'en', targetLanguage: 'fr', consent: 'true' };
+    var response = await h.utilityDocument(fields);
+    assert.strictEqual(response.status, 422);
+    h.documentConfigured = true;
+    response = await h.utilityDocument(fields);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.text, 'translated document');
+    assert.strictEqual(h.documentTranslations.length, 1);
+    assert.strictEqual(h.documentTranslations[0].file.toString('utf8'), 'source document');
+    assert(!response.headers['content-disposition'].includes('sourceContainerSas'));
   });
 
   it('prevents concurrent translations of the same course within the server process', async function() {

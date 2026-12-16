@@ -2,4 +2,102 @@
   <div class="data-import-sections">
     <!-- Sections will be dynamically inserted here -->
   </div>
+  <section class="data-import-translator" hidden>
+    <fieldset class="data-import-translation">
+      <div class="legend"><legend>{{t 'app.datatranslatortitle'}}</legend></div>
+      <div class="field">
+        <p class="field-help">{{t 'app.datatranslatornotice'}}</p>
+        <p><label><input class="data-translation-consent" type="checkbox"> {{t 'app.datatranslatorconsent'}}</label></p>
+      </div>
+      <div class="field">
+        <label for="data-translation-client">{{t 'app.aitranslationclient'}}</label>
+        <div class="field-editor"><select id="data-translation-client" class="data-translation-client"></select></div>
+      </div>
+      <div class="data-translation-storage-admin" hidden>
+        <div class="field">
+          <h2>{{t 'app.datatranslatorstorageheading'}}</h2>
+          <p class="field-help">{{t 'app.datatranslatorstoragehelp'}}</p>
+        </div>
+        <div class="field">
+          <label for="data-translation-source-storage">{{t 'app.aitranslationdocumentinput'}}</label>
+          <div class="field-editor"><input id="data-translation-source-storage" class="data-translation-source-storage" type="password" autocomplete="new-password"></div>
+        </div>
+        <div class="field">
+          <label for="data-translation-target-storage">{{t 'app.aitranslationdocumentoutput'}}</label>
+          <div class="field-editor"><input id="data-translation-target-storage" class="data-translation-target-storage" type="password" autocomplete="new-password"></div>
+        </div>
+        <div class="field">
+          <div class="field-editor"><button type="button" class="btn data-translation-storage-save">{{t 'app.datatranslatorstoragesave'}}</button></div>
+          <p class="data-translation-storage-status" role="status" aria-live="polite" hidden></p>
+        </div>
+      </div>
+      <div class="field">
+        <label>{{t 'app.datatranslatorsource'}}</label>
+        <div class="field-editor"><strong class="data-translation-source-language"></strong></div>
+      </div>
+      <div class="field">
+        <label for="data-translation-target">{{t 'app.translationtargetlanguage'}}</label>
+        <div class="field-editor"><input id="data-translation-target" class="data-translation-target" type="text" placeholder="fr, es, pt-BR"></div>
+      </div>
+      <div class="field">
+        <label for="data-translation-glossary">{{t 'app.aiglossaryselect'}}</label>
+        <div class="field-editor"><select id="data-translation-glossary" class="data-translation-glossary"></select></div>
+      </div>
+      <div class="field">
+        <label for="data-translation-format">{{t 'app.datatranslatorformat'}}</label>
+        <div class="field-editor">
+          <select id="data-translation-format" class="data-translation-format">
+            <option value="plain">{{t 'app.datatranslatorplain'}}</option>
+            <option value="html">{{t 'app.datatranslatorhtml'}}</option>
+          </select>
+        </div>
+      </div>
+      <div class="field data-translation-text-field">
+        <label for="data-translation-text">{{t 'app.datatranslatorinput'}}</label>
+        <div class="field-editor"><textarea id="data-translation-text" class="data-translation-text" rows="8"></textarea></div>
+      </div>
+      <div class="field data-translation-html-field" hidden>
+        <label for="data-translation-html">{{t 'app.datatranslatorinput'}}</label>
+        <div id="data-translation-html" class="data-translation-html" contenteditable="true" role="textbox" aria-multiline="true"></div>
+      </div>
+      <div class="field">
+        <div class="field-editor">
+          <button type="button" class="btn primary data-translation-run" disabled>{{t 'app.datatranslatorrun'}}</button>
+        </div>
+      </div>
+      <div class="field data-translation-text-result" hidden>
+        <label for="data-translation-output">{{t 'app.datatranslatorresult'}}</label>
+        <div class="field-editor">
+          <textarea id="data-translation-output" class="data-translation-output" rows="8" readonly></textarea>
+          <button type="button" class="btn data-translation-copy-text" disabled>{{t 'app.datatranslatorcopytext'}}</button>
+        </div>
+      </div>
+      <div class="field data-translation-html-result" hidden>
+        <label>{{t 'app.datatranslatorresult'}}</label>
+        <div class="field-editor">
+          <div class="data-translation-html-output" aria-live="polite"></div>
+          <button type="button" class="btn data-translation-copy-html" disabled>{{t 'app.datatranslatorcopyhtml'}}</button>
+        </div>
+      </div>
+      <hr>
+      <div class="field">
+        <h1>{{t 'app.datatranslatordocumenttitle'}}</h1>
+        <p class="field-help">{{t 'app.datatranslatordocumentnotice'}}</p>
+      </div>
+      <div class="field">
+        <label for="data-translation-document">{{t 'app.datatranslatordocument'}}</label>
+        <div class="field-editor">
+          <input id="data-translation-document" class="data-translation-document" type="file" accept=".docx,.pptx,.xlsx,.pdf,.txt,.html" disabled>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-editor">
+          <button type="button" class="btn primary data-translation-document-run" hidden disabled>{{t 'app.datatranslatordocumentrun'}}</button>
+        </div>
+      </div>
+      <div class="field">
+        <p class="data-translation-status" role="status" aria-live="polite" hidden></p>
+      </div>
+    </fieldset>
+  </section>
 </div>

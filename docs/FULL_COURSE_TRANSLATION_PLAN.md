@@ -342,6 +342,40 @@ leaves the job locked for investigation. Server clocks must be synchronized acro
 Manual release does not cancel an in-flight worker; releasing without confirming it has stopped
 can cause duplicate charges or copies. Review the course list and Azure charges before retrying.
 
+### Standalone Translator beside Data import
+
+The course editor's left menu provides a separate **Azure Translator** editor directly beneath
+**Data import**. It does not create or modify a course. Users with access to the open course can
+choose a configured Azure client and a saved glossary, translate plain text or formatted HTML, and
+translate supported DOCX, PPTX, XLSX, PDF, TXT and HTML files. The source language defaults to the open course language; the target
+language and consent to send content to Azure are required. Glossaries are only selectable when
+their saved source/target pair matches the selected languages. Client credentials and glossary
+management remain restricted to Super Admins.
+
+Document translation additionally requires separate Azure Blob input and output container SAS URLs
+on the Azure client. A Super Admin can enter them in the existing client configuration form or
+update both URLs for the selected client in the Azure Translator editor without re-entering the
+Translator key, endpoint or region. Both values are encrypted with the other client credentials
+and are never returned to the browser. The
+input SAS must allow read, write, create, list and delete; the output SAS must allow read, write,
+create, list and delete. Both must remain valid for at least ten minutes. Use separate containers
+and time-limited SAS tokens, and configure Azure Storage lifecycle cleanup as a backstop. A selected
+glossary is uploaded temporarily to the input
+container for Azure Document Translation. Uploaded and translated blobs are removed after the
+download; if cleanup fails, the utility warns the user to contact an administrator. Documents are
+limited to 20 MB. Expired storage SAS credentials disable document translation but do not prevent
+text translation; a Super Admin must replace them to restore document support.
+
+Client credential writes use a per-client lock to avoid overwriting concurrent changes. If a
+server crashes during an update, a stale `.CLIENT.lock` file may remain in that tenant's private
+translation-credentials directory. An administrator should remove that specific lock only after
+confirming no server is updating that client.
+
+Document translation uses a synchronous request and polls Azure for up to six minutes; keep the
+page open, and ensure the deployment's proxy timeout allows the request to finish. A timeout does
+not cancel an Azure job, so check Azure status and charges before retrying. This path requires
+live Azure and storage verification before production use.
+
 **Still outstanding:** Live Azure and real-course end-to-end verification, including service
 access and the background/recovery workflow. Disable the feature until deployment security
 and these limitations have been reviewed.

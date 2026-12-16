@@ -475,9 +475,19 @@ define(function(require) {
       var endpoint = this.$('.ai-client-endpoint').val().trim();
       var region = this.$('.ai-client-region').val().trim();
       var secret = this.$('.ai-client-key').val();
+      var sourceStorage = this.$('.ai-client-source-storage').val().trim();
+      var targetStorage = this.$('.ai-client-target-storage').val().trim();
       var replace = this.$('.ai-client-replace').prop('checked');
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name) || !endpoint || !region || !secret) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name) || !endpoint || !region || !secret ||
+          !!sourceStorage !== !!targetStorage) {
         return this.status(Origin.l10n.t('app.aitranslationclientinvalid'));
+      }
+      var credentials = { key: secret, endpoint: endpoint, region: region };
+      if (sourceStorage) {
+        credentials.documentStorage = {
+          sourceContainerSas: sourceStorage,
+          targetContainerSas: targetStorage
+        };
       }
       var self = this;
       this.setBusy(true);
@@ -485,15 +495,15 @@ define(function(require) {
       this.request = $.ajax({
         url: this.baseUrl() + 'clients/' + encodeURIComponent(name), type: 'POST',
         contentType: 'application/json', data: JSON.stringify({ replace: replace,
-          credentials: { key: secret, endpoint: endpoint, region: region } })
+          credentials: credentials })
       }).done(function() {
         if (self.disposed) return;
-        self.$('.ai-client-key').val('');
+        self.$('.ai-client-key, .ai-client-source-storage, .ai-client-target-storage').val('');
         self.setBusy(false);
         self.loadClients();
       }).fail(function(response) {
         if (self.disposed) return;
-        self.$('.ai-client-key').val('');
+        self.$('.ai-client-key, .ai-client-source-storage, .ai-client-target-storage').val('');
         self.setBusy(false);
         self.showError(response);
       });

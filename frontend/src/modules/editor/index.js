@@ -39,6 +39,7 @@ define([
       case 'selecttheme':
       case 'auditlog':
       case 'dataimport':
+      case 'datatranslator':
         type = route2;
         break;
       case 'page':

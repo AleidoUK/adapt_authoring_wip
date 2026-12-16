@@ -24,6 +24,7 @@ define(function(require) {
       'click button.editor-common-sidebar-select-theme': 'selectTheme',
       'click button.editor-common-sidebar-auditlog': 'viewAuditLog',
       'click button.editor-common-sidebar-dataimport': 'viewDataImport',
+      'click button.editor-common-sidebar-azure-translator': 'viewAzureTranslator',
       'click button.editor-common-sidebar-download': 'downloadProject',
       'click button.editor-common-sidebar-preview': 'previewProject',
       'click button.editor-common-sidebar-preview-force': 'forcePreviewProject',
@@ -59,6 +60,9 @@ define(function(require) {
       this.$dropdown = this.$('.dropdown');
       $(window).on('click', this._onWindowClick);
       var self = this, button = this.$('.editor-common-sidebar-ai-translate');
+      if (Origin.constants && Origin.constants.enableAITranslation === true) {
+        this.$('.editor-common-sidebar-azure-translator').prop('hidden', false);
+      }
       if (button.length && Origin.constants && Origin.constants.enableAITranslation === true) {
         this.aiStatusRequest = $.ajax({
           url: 'ai-translation/' + encodeURIComponent(Origin.sessionModel.get('tenantId')) + '/availability',
@@ -153,6 +157,10 @@ define(function(require) {
 
     viewDataImport: function() {
       this.navigateToEditorPage('dataimport');
+    },
+
+    viewAzureTranslator: function() {
+      this.navigateToEditorPage('datatranslator');
     },
 
     downloadProject: function() {

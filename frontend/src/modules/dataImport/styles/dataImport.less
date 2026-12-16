@@ -26,3 +26,28 @@
     color: #a94442;
   }
 }
+
+.data-import-translation {
+
+  display: flex;
+    flex-direction: column;
+    
+  .data-translation-html,
+  .data-translation-html-output {
+    background: #fff;
+    border: 1px solid #ccc;
+    min-height: 150px;
+    padding: 10px;
+    white-space: normal;
+  }
+
+  .data-translation-status,
+  .data-translation-storage-status {
+    margin: 10px 0;
+
+    &.error {
+      color: #a94442;
+      font-size: 13px;
+    }
+  }
+}
