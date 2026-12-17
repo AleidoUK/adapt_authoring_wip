@@ -62,6 +62,7 @@ it('should accept authenticated requests to create a user session', function(don
     .expect(200)
     .end(function(error, res) {
       should.not.exist(error);
+      res.body.isSuperAdmin.should.be.false;
       done();
     });
 });
@@ -90,6 +91,7 @@ it('should accept requests to verify if a user is authenticated', function(done)
     .end(function(error, res) {
       should.not.exist(error);
       res.body.id.should.equal(authUser._id);
+      res.body.isSuperAdmin.should.be.false;
       done();
     });
 });

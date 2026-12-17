@@ -7,6 +7,7 @@ define(['require', 'backbone', 'core/origin'], function(require, Backbone, Origi
       tenantId: '',
       email: '',
       isAuthenticated: false,
+      isSuperAdmin: false,
       permissions: [],
       otherLoginLinks: []
     },
@@ -26,6 +27,7 @@ define(['require', 'backbone', 'core/origin'], function(require, Backbone, Origi
           tenantId: jqXHR.tenantId,
           email: jqXHR.email,
           isAuthenticated: true,
+          isSuperAdmin: jqXHR.isSuperAdmin === true,
           permissions: jqXHR.permissions
         });
         Origin.trigger('login:changed');

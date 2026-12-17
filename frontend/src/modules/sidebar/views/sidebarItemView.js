@@ -60,8 +60,11 @@ define(function(require) {
       this.$dropdown = this.$('.dropdown');
       $(window).on('click', this._onWindowClick);
       var self = this, button = this.$('.editor-common-sidebar-ai-translate');
-      if (Origin.constants && Origin.constants.enableAITranslation === true) {
-        this.$('.editor-common-sidebar-azure-translator').prop('hidden', false);
+      if (Origin.sessionModel.get('isSuperAdmin') === true) {
+        this.$('.editor-common-sidebar-translations').prop('hidden', false);
+        if (Origin.constants && Origin.constants.enableAITranslation === true) {
+          this.$('.editor-common-sidebar-azure-translator').prop('hidden', false);
+        }
       }
       if (button.length && Origin.constants && Origin.constants.enableAITranslation === true) {
         this.aiStatusRequest = $.ajax({

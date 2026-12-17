@@ -8,7 +8,29 @@ var helpers = require('../../plugins/output/adapt/outputHelpers');
 // stop any auto permissions checks
 permissions.ignoreRoute(/^\/import\/?.*$/);
 
-server.post('/importsourcecheck', function (request, response, next) {
+function restrictCourseCreatorImport(request, response, next) {
+  var currentUser = usermanager.getCurrentUser();
+  if (!currentUser || !currentUser._id) {
+    return response.status(401).json({ success: false, message: 'You are not permitted to import courses.' });
+  }
+  usermanager.retrieveUser({ _id: currentUser._id }, function (error, user) {
+    if (error) return next(error);
+    if (!user) {
+      return response.status(403).json({ success: false, message: 'You are not permitted to import courses.' });
+    }
+    usermanager.getUserRoles(user, function (error, roles) {
+      if (error) return next(error);
+      var isSuperAdmin = Array.isArray(roles) && roles.some(function(role) { return role.name === 'Super Admin'; });
+      var isCourseCreator = Array.isArray(roles) && roles.some(function(role) { return role.name === 'Course Creator'; });
+      if (isCourseCreator && !isSuperAdmin) {
+        return response.status(403).json({ success: false, message: 'Course Creator role cannot import courses.' });
+      }
+      next();
+    });
+  });
+}
+
+server.post('/importsourcecheck', restrictCourseCreatorImport, function (request, response, next) {
   app.outputmanager.getOutputPlugin(app.configuration.getConfig('outputPlugin'), function (error, plugin) {
     if (error) {
       logger.log('error', error);
@@ -24,7 +46,7 @@ server.post('/importsourcecheck', function (request, response, next) {
   });
 });
 
-server.post('/importsource', function (request, response, next) {
+server.post('/importsource', restrictCourseCreatorImport, function (request, response, next) {
   app.outputmanager.getOutputPlugin(app.configuration.getConfig('outputPlugin'), function (error, plugin) {
     if (error) {
       logger.log('error', error);
@@ -54,7 +76,7 @@ server.post('/importsource', function (request, response, next) {
 });
 
 
-server.post('/import', function (request, response, next) {
+server.post('/import', restrictCourseCreatorImport, function (request, response, next) {
   var outputplugin = app.outputmanager.getOutputPlugin(app.configuration.getConfig('outputPlugin'), function (error, plugin) {
     if (error) {
       logger.log('error', error);
